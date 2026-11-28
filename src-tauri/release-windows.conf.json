@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "windows": {
+      "signCommand": "artifact-signing-cli -e https://eus.codesigning.azure.net -a SET_THE_SIGNING_ACCOUNT -c SET_THE_CERTIFICATE_PROFILE -d \"Box CAD\" %1"
+    }
+  }
+}

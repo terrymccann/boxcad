@@ -1,0 +1,113 @@
+name: Publish release
+
+# Run by hand once a tag's draft release has been installed and tested:
+#   gh workflow run publish.yml -f tag=v0.2.0
+#   or: Actions > Publish release > Run workflow
+#
+# It copies the draft release's files to the download server and publishes the
+# GitHub release. For a full release (no hyphen in the tag) it also updates the
+# website's download link and the updater's latest.json, which is what offers
+# the update to installed copies. A pre-release is uploaded under its own tag
+# and touches neither, so it is a safe dry run. Running this again for an older
+# tag points the download link and the updater back at that version.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to publish, for example v0.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release # the download server's secrets and variables live here
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BUCKET: ${{ vars.R2_BUCKET }}
+      BASE: ${{ vars.DOWNLOAD_BASE_URL }}
+      R2: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - name: Check the tag, its release and the settings
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::'$TAG' is not a version tag such as v0.2.0"; exit 1 ;;
+          esac
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease
+          test -n "$BUCKET" || { echo "::error::The R2_BUCKET variable is not set on the release environment"; exit 1; }
+          test -n "$BASE" || { echo "::error::The DOWNLOAD_BASE_URL variable is not set on the release environment"; exit 1; }
+
+      - name: Download the release's files
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir files
+          ls -l files
+          ls files/*.dmg >/dev/null || { echo "::error::The release has no Mac installer"; exit 1; }
+
+      - name: Point latest.json at the download server
+        run: |
+          # In a private repository the updater's file names each download by its
+          # GitHub asset id, not its file name, so look the names up.
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name==\"$TAG\") | .assets[] | \"\(.id) \(.name)\"" > assets.txt
+          python3 - <<'REWRITE'
+          import json, os, re, sys
+          from urllib.parse import quote
+
+          base, tag = os.environ["BASE"].rstrip("/"), os.environ["TAG"]
+          names = dict(line.split(" ", 1) for line in open("assets.txt").read().splitlines() if line.strip())
+          latest = json.load(open("files/latest.json"))
+          for platform, entry in latest["platforms"].items():
+              by_id = re.search(r"/releases/assets/(\d+)$", entry["url"])
+              name = names.get(by_id.group(1)) if by_id else entry["url"].rsplit("/", 1)[-1]
+              if not name or not os.path.exists(os.path.join("files", name)):
+                  sys.exit(f"::error::latest.json names a file for {platform} that was not downloaded: {entry['url']}")
+              # The app's name has a space in it, so make the file name safe for a link.
+              entry["url"] = f"{base}/releases/{tag}/{quote(name)}"
+          json.dump(latest, open("latest.json", "w"), indent=2)
+          REWRITE
+          if grep -q 'github.com' latest.json; then echo "::error::latest.json still points at GitHub"; exit 1; fi
+          cat latest.json
+
+      - name: Upload this version
+        run: aws s3 cp files/ "s3://$BUCKET/releases/$TAG/" --recursive --exclude latest.json --endpoint-url "$R2"
+
+      - name: Update the download link and the updater (not for pre-releases)
+        if: ${{ !contains(inputs.tag, '-') }}
+        run: |
+          put() { aws s3 cp "$1" "s3://$BUCKET/$2" --endpoint-url "$R2" "${@:3}"; }
+          MAC=$(ls files/*.dmg | head -n1)
+          put "$MAC" latest/BoxCAD-mac.dmg --cache-control "public, max-age=300" \
+            --content-disposition "attachment; filename=\"$(basename "$MAC")\""
+
+          # A Windows installer is linked only if this release has one, which
+          # happens only once Windows signing is on.
+          WINDOWS=false
+          if ls files/*-setup.exe >/dev/null 2>&1; then
+            EXE=$(ls files/*-setup.exe | head -n1)
+            put "$EXE" latest/BoxCAD-windows-setup.exe --cache-control "public, max-age=300" \
+              --content-disposition "attachment; filename=\"$(basename "$EXE")\""
+            WINDOWS=true
+          fi
+
+          put latest.json latest.json --cache-control "no-cache" --content-type application/json
+          printf '{"version":"%s","date":"%s","mac":true,"windows":%s}' "${TAG#v}" "$(date -u +%Y-%m-%d)" "$WINDOWS" > version.json
+          put version.json latest/version.json --cache-control "no-cache" --content-type application/json
+          cat version.json
+
+      - name: Publish the GitHub release
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

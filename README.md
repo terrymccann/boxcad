@@ -63,4 +63,6 @@ cargo run -p boxcad-cli -- license check BOXCAD1-...
 also updates the Cargo workspace and stamps today as the release date that
 licenses are checked against.
 
+How a release is built and published is in `docs/releasing.md`.
+
 The rules for working in this repository are in `CLAUDE.md`.

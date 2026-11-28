@@ -1,0 +1,150 @@
+name: Release
+
+# Push a tag such as v0.2.0 to build, sign and notarize a release into a DRAFT
+# GitHub release. Nothing reaches the download server or installed copies from
+# here: test the draft's installer, then run "Publish release" (publish.yml)
+# for the same tag. A tag with a hyphen (v0.2.0-beta.1) is a pre-release.
+#
+# Only the Mac app is built for now. The Windows job runs once the repository
+# variable WINDOWS_SIGNING is "true" (Settings > Secrets and variables >
+# Actions > Variables), because an unsigned Windows installer is never shipped.
+# Before turning it on, put the real signing account and certificate profile
+# into src-tauri/release-windows.conf.json.
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      notes: ${{ steps.notes.outputs.body }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: The tag matches the version in package.json and Cargo.toml
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PACKAGE=$(node -p "require('./package.json').version")
+          CARGO=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          echo "tag=$TAG package.json=$PACKAGE Cargo.toml=$CARGO"
+          if [ "$TAG" != "$PACKAGE" ] || [ "$TAG" != "$CARGO" ]; then
+            echo "::error::Tag v$TAG does not match the app version. Run scripts/bump.sh $TAG, merge it, then tag again."
+            exit 1
+          fi
+
+      - name: The updater public key is set
+        run: |
+          if grep -q 'REPLACE_WITH_THE_CONTENTS_OF' src-tauri/tauri.conf.json; then
+            echo "::error::plugins.updater.pubkey in src-tauri/tauri.conf.json is still the placeholder."
+            exit 1
+          fi
+
+      - name: The release date is this week
+        # Licenses are checked against this date, so a stale one would unlock
+        # this version for licenses that should not cover it.
+        run: |
+          STAMPED=$(cat crates/boxcad-core/RELEASE_DATE)
+          AGE=$(( ( $(date -u +%s) - $(date -u -d "$STAMPED" +%s) ) / 86400 ))
+          echo "release date $STAMPED, $AGE days ago"
+          if [ "$AGE" -lt 0 ] || [ "$AGE" -gt 7 ]; then
+            echo "::error::crates/boxcad-core/RELEASE_DATE is $STAMPED. Run scripts/bump.sh on the day of the release."
+            exit 1
+          fi
+
+      - name: Release notes from the tag's message
+        id: notes
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          {
+            echo 'body<<NOTES_END'
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME"
+            echo 'NOTES_END'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Core and command-line tests
+        run: cargo test -p boxcad-core -p boxcad-cli
+
+  mac:
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # One app for both Apple silicon and Intel Macs.
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: mac
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update so installed copies trust it
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Signs the app and has Apple notarize it
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Box CAD ${{ github.ref_name }}
+          releaseBody: ${{ needs.check.outputs.notes }}
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          args: --target universal-apple-darwin
+
+  windows:
+    needs: check
+    if: vars.WINDOWS_SIGNING == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: windows
+      - run: npm ci
+      - name: Install the Windows signing tool
+        run: cargo install artifact-signing-cli --locked
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Read by artifact-signing-cli
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Box CAD ${{ github.ref_name }}
+          releaseBody: ${{ needs.check.outputs.notes }}
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          args: --config src-tauri/release-windows.conf.json

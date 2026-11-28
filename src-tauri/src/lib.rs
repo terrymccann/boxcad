@@ -18,7 +18,15 @@ fn request(state: State<'_, Mutex<App>>, call: Request) -> Result<AppSnapshot, S
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Restarts the app after an update has been installed.
+        .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(App::start()))
+        .setup(|app| {
+            // Checks for, downloads and installs updates. Desktop only.
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![request])
         .run(tauri::generate_context!())
         .expect("Box CAD could not start");
