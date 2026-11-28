@@ -9,6 +9,8 @@ import { formatLength, parseLength } from "./units";
 export interface MaterialActions {
   /** Thickness and kerf in millimeters. Rejects with the reason if refused. */
   setNumbers(id: number, thickness: number, kerf: number): Promise<void>;
+  /** Sheet width and height in millimeters. */
+  setSheet(id: number, width: number, height: number): Promise<void>;
   setUnits(units: Units): Promise<void>;
   closed(): void;
 }
@@ -18,6 +20,8 @@ export class MaterialCard {
   private name = staticField("Name");
   private thickness = numberField("Thickness");
   private kerf = numberField("Kerf");
+  private sheetWidth = numberField("Sheet width");
+  private sheetHeight = numberField("Sheet height");
   private unitButtons = new Map<Units, HTMLButtonElement>();
   private material: Material | null = null;
   private units: Units = "mm";
@@ -42,7 +46,17 @@ export class MaterialCard {
     for (const field of [this.thickness, this.kerf]) {
       onCommit(field.input, () => this.commit(), () => this.fill());
     }
-    this.frame.body.append(this.name.row, this.thickness.row, this.kerf.row, unitsRow);
+    for (const field of [this.sheetWidth, this.sheetHeight]) {
+      onCommit(field.input, () => this.commitSheet(), () => this.fill());
+    }
+    this.frame.body.append(
+      this.name.row,
+      this.thickness.row,
+      this.kerf.row,
+      this.sheetWidth.row,
+      this.sheetHeight.row,
+      unitsRow,
+    );
   }
 
   get open(): boolean {
@@ -69,7 +83,11 @@ export class MaterialCard {
     this.name.value.textContent = material.name;
     this.thickness.input.value = formatLength(material.thickness, this.units, false);
     this.kerf.input.value = formatLength(material.kerf, this.units, false);
-    this.thickness.unit.textContent = this.kerf.unit.textContent = this.units;
+    this.sheetWidth.input.value = formatLength(material.sheet.width, this.units, false);
+    this.sheetHeight.input.value = formatLength(material.sheet.height, this.units, false);
+    for (const field of [this.thickness, this.kerf, this.sheetWidth, this.sheetHeight]) {
+      field.unit.textContent = this.units;
+    }
     for (const [units, button] of this.unitButtons) {
       button.setAttribute("aria-pressed", String(units === this.units));
     }
@@ -87,5 +105,18 @@ export class MaterialCard {
       return;
     }
     void this.frame.run(() => this.actions.setNumbers(material.id, thickness, kerf));
+  }
+
+  /** Send the typed sheet size to the core. */
+  private commitSheet() {
+    const material = this.material;
+    if (!material) return;
+    const width = parseLength(this.sheetWidth.input.value, this.units);
+    const height = parseLength(this.sheetHeight.input.value, this.units);
+    if (width === null || height === null) {
+      this.frame.fail(`${width === null ? "Sheet width" : "Sheet height"} must be a number`);
+      return;
+    }
+    void this.frame.run(() => this.actions.setSheet(material.id, width, height));
   }
 }

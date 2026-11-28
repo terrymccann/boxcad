@@ -132,7 +132,8 @@ function drawSheet(sheet: FlatSheet, index: number, total: number, units: Units)
   const caption = document.createElement("figcaption");
   const size = `${formatLength(sheet.width, units, false)} × ${formatLength(sheet.height, units)}`;
   const which = total > 1 ? `Sheet ${index + 1} of ${total}: ` : "";
-  caption.textContent = `${which}${sheet.material}, ${size}`;
+  // The size is the material's sheet, not the laser's bed, and says so.
+  caption.textContent = `${which}${sheet.material} sheet, ${size}`;
   figure.append(svg, caption);
   return figure;
 }

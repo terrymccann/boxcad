@@ -120,6 +120,9 @@ export const api = {
   /** Thickness and kerf in millimeters. */
   setMaterialNumbers: (id: number, thickness: number, kerf: number) =>
     ask("set_material_numbers", { id, thickness, kerf }),
+  /** The size of the sheets a material comes in, in millimeters. */
+  setMaterialSheet: (id: number, width: number, height: number) =>
+    ask("set_material_sheet", { id, width, height }),
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
   /** Start drawing a rectangular panel on the ground between two corners. */
   addPanel: (a: Vec2, b: Vec2) => ask("add_panel", { a, b }),

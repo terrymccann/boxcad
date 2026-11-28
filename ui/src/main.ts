@@ -196,6 +196,7 @@ const flatCard = new FlatCard(workspace, (open) => pills.setFlatPartsOpen(open))
 pills.setFlatPartsOpen(flatCard.open);
 const materialCard = new MaterialCard(workspace, {
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
+  setSheet: (id, width, height) => change(api.setMaterialSheet(id, width, height)),
   setUnits: (units) => change(api.setDisplayUnits(units)),
   closed: () => pills.setMaterialOpen(false),
 });

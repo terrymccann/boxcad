@@ -132,6 +132,8 @@ input {
 /* View cube: shows which way the model faces. Each face is a button that turns
    the view to look at that side. */
 .view-cube {
+  /* Its faces are stacked among themselves only, so menus and cards stay above it. */
+  z-index: 0;
   position: absolute;
   top: 72px;
   right: 16px;
