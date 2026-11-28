@@ -6,6 +6,10 @@ import { icon, LOGO, type IconName } from "./icons";
 import { formatSize } from "./units";
 
 export interface PillActions {
+  newDesign(): void;
+  open(): void;
+  save(): void;
+  saveAs(): void;
   undo(): void;
   redo(): void;
   toggleMaterial(): void;
@@ -14,6 +18,8 @@ export interface PillActions {
 export class Pills {
   private name = document.createElement("span");
   private state = document.createElement("span");
+  private project = document.createElement("button");
+  private menu = document.createElement("div");
   private undo: HTMLButtonElement;
   private redo: HTMLButtonElement;
   private readout = document.createElement("div");
@@ -21,12 +27,61 @@ export class Pills {
   private sizes = document.createElement("span");
 
   constructor(host: HTMLElement, actions: PillActions) {
-    const project = document.createElement("div");
+    // The project pill is a button: it opens the menu of things to do with the file.
+    const project = this.project;
+    project.type = "button";
     project.className = "pill project-pill";
+    project.setAttribute("aria-haspopup", "menu");
+    project.setAttribute("aria-expanded", "false");
     this.name.className = "project-name";
     this.state.className = "project-state";
-    project.insertAdjacentHTML("afterbegin", LOGO);
-    project.append(this.name, this.state);
+    project.innerHTML = LOGO + icon("chevron", 16);
+    project.lastElementChild!.before(this.name, this.state);
+    project.addEventListener("click", () => this.setMenuOpen(this.menu.hidden));
+
+    const command = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    this.menu.className = "menu surface";
+    this.menu.setAttribute("role", "menu");
+    this.menu.hidden = true;
+    const items: [string, string, () => void][] = [
+      ["New", `${command}N`, actions.newDesign],
+      ["Open…", `${command}O`, actions.open],
+      ["Save", `${command}S`, actions.save],
+      ["Save as…", `⇧${command}S`, actions.saveAs],
+    ];
+    for (const [label, keys, run] of items) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      const name = document.createElement("span");
+      name.textContent = label;
+      const shortcut = document.createElement("span");
+      shortcut.className = "menu-keys";
+      shortcut.textContent = keys;
+      item.append(name, shortcut);
+      item.addEventListener("click", () => {
+        this.setMenuOpen(false);
+        run();
+      });
+      this.menu.appendChild(item);
+    }
+    // A press anywhere else, or Escape, puts the menu away.
+    window.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (!this.menu.hidden && !this.menu.contains(e.target as Node) && !project.contains(e.target as Node)) {
+          this.setMenuOpen(false);
+        }
+      },
+      true,
+    );
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !this.menu.hidden) {
+        this.setMenuOpen(false);
+        project.focus();
+        e.stopImmediatePropagation();
+      }
+    }, true);
 
     const bar = document.createElement("div");
     bar.className = "pill action-pill";
@@ -57,12 +112,16 @@ export class Pills {
     this.material.addEventListener("click", actions.toggleMaterial);
     this.readout.append(this.sizes, this.material);
 
-    host.append(project, bar, this.readout);
+    host.append(project, this.menu, bar, this.readout);
   }
 
   update(snapshot: Snapshot, selected: number | null) {
     this.name.textContent = snapshot.name;
-    this.state.textContent = snapshot.modified ? "Edited" : "No changes";
+    // A design with a file is Saved or Edited; one without is New or Not saved.
+    this.state.textContent = snapshot.file
+      ? snapshot.modified ? "Edited" : "Saved"
+      : snapshot.modified ? "Not saved" : "New";
+    this.project.setAttribute("aria-label", `Project: ${snapshot.name}, ${this.state.textContent}. Open the file menu`);
 
     this.undo.disabled = !snapshot.undo;
     this.undo.setAttribute("aria-label", snapshot.undo ? `Undo: ${snapshot.undo}` : "Undo");
@@ -87,6 +146,12 @@ export class Pills {
       this.material.setAttribute("aria-label", `Material: ${material.name}. Open material settings`);
     }
     this.readout.hidden = !material && !snapshot.scene.panels.length;
+  }
+
+  private setMenuOpen(open: boolean) {
+    this.menu.hidden = !open;
+    this.project.setAttribute("aria-expanded", String(open));
+    if (open) (this.menu.firstElementChild as HTMLElement).focus();
   }
 
   /** Show whether the material card is open. */
