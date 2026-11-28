@@ -2,7 +2,7 @@
 // positions into requests to the core and shows what comes back; the sizes and
 // shapes are always the core's.
 
-import { api, type Snapshot, type Units, type Vec2 } from "./api";
+import { api, type Plane, type Snapshot, type Units, type Vec2 } from "./api";
 import { formatSize } from "./units";
 import type { EdgeRef, ViewTool, Viewport } from "./viewport";
 
@@ -54,10 +54,33 @@ function snap(point: Vec2, units: Units): Vec2 {
   return [Math.round(point[0] / step) * step, Math.round(point[1] / step) * step];
 }
 
-/** Create ▸ Panel: drag out a rectangle on the ground. */
+/** How a new panel sits: flat on the ground, or upright facing the front or the side. */
+export type Sits = "flat" | "front" | "side";
+
+/**
+ * The plane a new panel is drawn on, through the ground point where the drag
+ * began, and that point in the plane's own x and y. These match the core's
+ * `Plane::ground`, `facing_front` and `facing_side`.
+ */
+function planeThrough(ground: Vec2, sits: Sits): { plane: Plane; start: Vec2 } {
+  const [x, y] = ground;
+  switch (sits) {
+    case "flat":
+      return { plane: { origin: [0, 0, 0], x_axis: [1, 0, 0], y_axis: [0, 1, 0] }, start: [x, y] };
+    case "front":
+      return { plane: { origin: [0, y, 0], x_axis: [1, 0, 0], y_axis: [0, 0, 1] }, start: [x, 0] };
+    case "side":
+      return { plane: { origin: [x, 0, 0], x_axis: [0, 1, 0], y_axis: [0, 0, 1] }, start: [y, 0] };
+  }
+}
+
+/** Create ▸ Panel: drag out a rectangle, flat on the ground or standing up from it. */
 export class PanelTool implements ViewTool {
   cursor = "crosshair";
+  /** How the next panel will sit. The choice is kept between panels. */
+  sits: Sits = "flat";
   private stream: Stream;
+  private plane: Plane | null = null;
   private start: Vec2 | null = null;
   private end: Vec2 | null = null;
   private panel: number | null = null;
@@ -67,18 +90,23 @@ export class PanelTool implements ViewTool {
   }
 
   down(e: PointerEvent): boolean {
-    const point = this.host.viewport.groundPoint(e);
-    if (!point) return false;
-    this.start = snap(point, this.host.snapshot().display_units);
+    const ground = this.host.viewport.groundPoint(e);
+    if (!ground) return false;
+    const drawing = planeThrough(snap(ground, this.host.snapshot().display_units), this.sits);
+    this.plane = drawing.plane;
+    this.start = drawing.start;
     this.end = null;
     this.panel = null;
     return true;
   }
 
   move(e: PointerEvent) {
-    const point = this.host.viewport.groundPoint(e);
-    if (!point || !this.start) return;
+    if (!this.plane || !this.start) return;
+    const point = this.host.viewport.planePoint(e, this.plane);
+    if (!point) return;
     const end = snap(point, this.host.snapshot().display_units);
+    // An upright panel stands on the ground; it is not drawn down through it.
+    if (this.sits !== "flat") end[1] = Math.max(end[1], 0);
     // Wait for a real rectangle before making a panel.
     if (end[0] === this.start[0] || end[1] === this.start[1]) return;
     this.end = end;
@@ -97,7 +125,7 @@ export class PanelTool implements ViewTool {
   }
 
   cancel() {
-    this.start = this.end = null;
+    this.plane = this.start = this.end = null;
     this.stream.send(async () => {
       this.host.tag(null);
       if (this.panel !== null) this.host.show(await api.cancelStroke());
@@ -106,11 +134,11 @@ export class PanelTool implements ViewTool {
   }
 
   private async drawTo(end: Vec2, e: PointerEvent) {
-    const start = this.start;
-    if (!start) return;
+    const { plane, start } = this;
+    if (!plane || !start) return;
     let snapshot: Snapshot;
     if (this.panel === null) {
-      snapshot = await api.addPanel(start, end);
+      snapshot = await api.addPanel(plane, start, end);
       this.panel = snapshot.scene.panels[snapshot.scene.panels.length - 1].id;
     } else {
       snapshot = await api.setPanelRect(this.panel, start, end, true);
@@ -171,12 +199,12 @@ export class PushPullTool implements ViewTool {
 
   private async pullTo(e: PointerEvent) {
     const grabbed = this.grabbed;
-    const ground = this.host.viewport.groundPoint(e);
-    if (!grabbed || !ground) return;
+    if (!grabbed) return;
+    // The edge follows the pointer across the panel's own plane, however it sits.
+    const point = this.host.viewport.pointInPanel(e, grabbed.panel);
+    if (!point) return;
     const units = this.host.snapshot().display_units;
-    const to = this.host.viewport.inPanel(grabbed.panel, snap(ground, units));
-    if (!to) return;
-    const snapshot = await api.movePanelEdge(grabbed.panel, grabbed.edge, to, true);
+    const snapshot = await api.movePanelEdge(grabbed.panel, grabbed.edge, snap(point, units), true);
     this.moved = true;
     this.host.show(snapshot);
     const panel = snapshot.scene.panels.find((p) => p.id === grabbed.panel);

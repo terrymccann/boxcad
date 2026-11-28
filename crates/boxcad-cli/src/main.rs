@@ -50,6 +50,14 @@ enum LicenseCommand {
     },
 }
 
+/// How a sample panel sits in space.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Sits {
+    Flat,
+    Front,
+    Side,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Print the core library's version.
@@ -70,6 +78,9 @@ enum Command {
         /// Laser kerf in mm
         #[arg(long, default_value_t = 0.15)]
         kerf: f64,
+        /// How the panel sits: flat on the ground, or upright facing the front or the side
+        #[arg(long, value_enum, default_value_t = Sits::Flat)]
+        sits: Sits,
     },
     /// Turn a saved project into files a laser can cut, one per sheet.
     Export {
@@ -106,8 +117,8 @@ fn main() -> ExitCode {
             println!("boxcad-core {}", boxcad_core::version());
             Ok(())
         }
-        Command::Sample { path, width, length, thickness, kerf } => {
-            sample(&path, width, length, thickness, kerf)
+        Command::Sample { path, width, length, thickness, kerf, sits } => {
+            sample(&path, width, length, thickness, kerf, sits)
         }
         Command::Info { path } => info(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
@@ -125,8 +136,14 @@ fn main() -> ExitCode {
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-fn sample(path: &Path, width: f64, length: f64, thickness: f64, kerf: f64) -> Outcome {
-    let history = boxcad_core::sample::one_panel(width, length, thickness, kerf)?;
+fn sample(path: &Path, width: f64, length: f64, thickness: f64, kerf: f64, sits: Sits) -> Outcome {
+    use boxcad_core::Plane;
+    let plane = match sits {
+        Sits::Flat => Plane::ground(),
+        Sits::Front => Plane::facing_front(0.0),
+        Sits::Side => Plane::facing_side(0.0),
+    };
+    let history = boxcad_core::sample::one_panel_on(plane, width, length, thickness, kerf)?;
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
     Ok(())
@@ -157,7 +174,10 @@ fn info(path: &Path) -> Outcome {
             match &view.problem {
                 Some(problem) => println!("      cannot be drawn: {problem}"),
                 None => println!(
-                    "      {} corner points, {} holes, {} mm thick",
+                    "      {} × {} mm, {}, {} corner points, {} holes, {} mm thick",
+                    view.size[0],
+                    view.size[1],
+                    if view.normal[2].abs() > 0.5 { "lying flat" } else { "standing upright" },
                     view.outline.len(),
                     view.holes.len(),
                     view.thickness

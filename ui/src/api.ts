@@ -33,6 +33,13 @@ export interface PanelView {
   problem: string | null;
 }
 
+/** A flat plane in space: a point on it, and unit vectors for its own x and y. */
+export interface Plane {
+  origin: Vec3;
+  x_axis: Vec3;
+  y_axis: Vec3;
+}
+
 export interface Scene {
   panels: PanelView[];
 }
@@ -132,8 +139,8 @@ export const api = {
   setMaterialSheet: (id: number, width: number, length: number) =>
     ask("set_material_sheet", { id, width, length }),
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
-  /** Start drawing a rectangular panel on the ground between two corners. */
-  addPanel: (a: Vec2, b: Vec2) => ask("add_panel", { a, b }),
+  /** Start drawing a rectangular panel between two corners, in the x and y of the plane it is drawn on. */
+  addPanel: (plane: Plane, a: Vec2, b: Vec2) => ask("add_panel", { plane, a, b }),
   /** Make a rectangular panel span two corners. `inDrag` marks one moment of a drag. */
   setPanelRect: (id: number, a: Vec2, b: Vec2, inDrag: boolean) =>
     ask("set_panel_rect", { id, a, b, in_drag: inDrag }),

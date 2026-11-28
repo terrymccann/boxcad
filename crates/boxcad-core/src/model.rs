@@ -62,6 +62,32 @@ impl Plane {
         Plane { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] }
     }
 
+    /// An upright plane seen from the front, `y` millimeters back from the
+    /// origin. Its x runs along the world's X and its y runs straight up, so
+    /// it faces the front: its normal is the world's −Y.
+    pub fn facing_front(y: f64) -> Self {
+        Plane { origin: [0.0, y, 0.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 0.0, 1.0] }
+    }
+
+    /// An upright plane seen from the side, `x` millimeters along from the
+    /// origin. Its x runs along the world's Y and its y runs straight up, so
+    /// its normal is the world's +X.
+    pub fn facing_side(x: f64) -> Self {
+        Plane { origin: [x, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], y_axis: [0.0, 0.0, 1.0] }
+    }
+
+    /// Whether the plane's numbers are real and its axes are unit length and
+    /// at right angles.
+    pub fn is_sound(&self) -> bool {
+        const TOLERANCE: f64 = 1e-9;
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let all = self.origin.iter().chain(&self.x_axis).chain(&self.y_axis);
+        all.copied().all(f64::is_finite)
+            && (dot(self.x_axis, self.x_axis) - 1.0).abs() < TOLERANCE
+            && (dot(self.y_axis, self.y_axis) - 1.0).abs() < TOLERANCE
+            && dot(self.x_axis, self.y_axis).abs() < TOLERANCE
+    }
+
     /// The direction the plane faces.
     pub fn normal(&self) -> [f64; 3] {
         let (a, b) = (self.x_axis, self.y_axis);
@@ -280,7 +306,7 @@ impl Document {
         for s in &self.sketches {
             claim(s.id.0)?;
             named(&s.name, "a sketch")?;
-            if !plane_is_sound(&s.plane) {
+            if !s.plane.is_sound() {
                 return Err(ModelError::BadPlane(s.name.clone()));
             }
             for e in &s.entities {
@@ -353,15 +379,6 @@ fn not_negative(value: f64, what: impl Fn() -> String) -> Result<(), ModelError>
     }
 }
 
-fn plane_is_sound(plane: &Plane) -> bool {
-    const TOLERANCE: f64 = 1e-9;
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let all = plane.origin.iter().chain(&plane.x_axis).chain(&plane.y_axis);
-    all.copied().all(f64::is_finite)
-        && (dot(plane.x_axis, plane.x_axis) - 1.0).abs() < TOLERANCE
-        && (dot(plane.y_axis, plane.y_axis) - 1.0).abs() < TOLERANCE
-        && dot(plane.x_axis, plane.y_axis).abs() < TOLERANCE
-}
 
 fn check_shape(shape: &Shape, sketch: &str) -> Result<(), ModelError> {
     let what = |part: &str| format!("{part} in sketch \"{sketch}\"");
