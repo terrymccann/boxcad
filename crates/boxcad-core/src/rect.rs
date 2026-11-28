@@ -34,7 +34,7 @@ impl Rect {
         self.max[0] - self.min[0]
     }
 
-    pub fn depth(&self) -> f64 {
+    pub fn length(&self) -> f64 {
         self.max[1] - self.min[1]
     }
 
@@ -135,7 +135,7 @@ mod tests {
     fn a_drawn_rectangle_is_recognised_at_any_size_and_place() {
         for (corner, w, d) in [([0.0, 0.0], 200.0, 120.0), ([-55.5, 12.25], 0.5, 900.0), ([1e4, -1e4], 3.0, 3.0)] {
             let r = rect_of(&rectangle(corner, w, d)).unwrap();
-            assert!((r.width() - w).abs() < 1e-9 && (r.depth() - d).abs() < 1e-9);
+            assert!((r.width() - w).abs() < 1e-9 && (r.length() - d).abs() < 1e-9);
             assert_eq!(r.min, corner);
         }
     }

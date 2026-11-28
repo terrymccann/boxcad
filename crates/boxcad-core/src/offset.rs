@@ -188,7 +188,7 @@ mod tests {
                     let cut = compensate_kerf(&rectangle(w, d), kerf).unwrap();
                     let [cw, cd] = size(&cut);
                     assert!((cw - (w + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}: width {cw}");
-                    assert!((cd - (d + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}: depth {cd}");
+                    assert!((cd - (d + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}: length {cd}");
                     // Straight sides plus four rounded corners of radius kerf / 2.
                     let r = kerf / 2.0;
                     let exact = w * d + 2.0 * r * (w + d) + std::f64::consts::PI * r * r;

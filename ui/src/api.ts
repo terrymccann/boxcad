@@ -23,7 +23,7 @@ export interface PanelView {
   /** Outside edge, counter-clockwise, in the panel's own x and y. */
   outline: Vec2[];
   holes: Vec2[][];
-  /** Overall width and depth of the outline. */
+  /** Overall width and length of the outline. */
   size: Vec2;
   /** Whether it is a plain rectangle, which can be sized by typing and by dragging edges. */
   rectangular: boolean;
@@ -129,7 +129,7 @@ export const api = {
   /** Make a rectangular panel span two corners. `inDrag` marks one moment of a drag. */
   setPanelRect: (id: number, a: Vec2, b: Vec2, inDrag: boolean) =>
     ask("set_panel_rect", { id, a, b, in_drag: inDrag }),
-  setPanelSize: (id: number, width: number, depth: number) => ask("set_panel_size", { id, width, depth }),
+  setPanelSize: (id: number, width: number, length: number) => ask("set_panel_size", { id, width, length }),
   /** Push or pull one edge of a panel to pass through a point in the panel's own x and y. */
   movePanelEdge: (id: number, edge: number, to: Vec2, inDrag: boolean) =>
     ask("move_panel_edge", { id, edge, to, in_drag: inDrag }),

@@ -8,7 +8,7 @@ use crate::model::{Document, Grain, Material, Panel, Plane, SheetSize, Sketch, T
 
 /// One rectangular panel lying on the ground with a corner at the origin,
 /// built the way the app builds things: through edits. Sizes are millimeters.
-pub fn one_panel(width: f64, depth: f64, thickness: f64, kerf: f64) -> Result<History, EditError> {
+pub fn one_panel(width: f64, length: f64, thickness: f64, kerf: f64) -> Result<History, EditError> {
     let mut history = History::new(Document::new("Sample panel"));
 
     let material = Material {
@@ -25,7 +25,7 @@ pub fn one_panel(width: f64, depth: f64, thickness: f64, kerf: f64) -> Result<Hi
     let sketch_id = SketchId(history.allocate_id());
     let sides = std::array::from_fn(|_| EntityId(history.allocate_id()));
     let outline =
-        Sketch::rectangle(sketch_id, "Panel outline", Plane::ground(), [0.0, 0.0], width, depth, sides);
+        Sketch::rectangle(sketch_id, "Panel outline", Plane::ground(), [0.0, 0.0], width, length, sides);
     let panel = Panel {
         id: PanelId(history.allocate_id()),
         name: "Panel".into(),
