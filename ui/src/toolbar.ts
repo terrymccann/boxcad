@@ -29,7 +29,7 @@ const GROUPS: Group[] = [
     label: "Create",
     icon: "create",
     tools: [
-      soon("box", "Box", "box"),
+      ready("box", "Box", "box"),
       soon("polygon-box", "Polygon box", "polygonBox"),
       soon("floor", "Floor", "floor"),
       soon("walls", "Walls", "walls"),

@@ -2,6 +2,7 @@ import "@fontsource-variable/inter";
 import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { askAboutChanges, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
+import { BoxToolCard } from "./box-tool-card";
 import { FlatCard } from "./flat-card";
 import { LicenseCard, standingInBrief } from "./license-card";
 import { MaterialCard } from "./material-card";
@@ -9,7 +10,7 @@ import { PanelCard } from "./panel-card";
 import { PanelToolCard } from "./panel-tool-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
+import { BoxTool, PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { Viewport, type ViewTool } from "./viewport";
@@ -28,6 +29,7 @@ let selected: number | null = null;
 /** Redraw everything from a snapshot of the design. */
 function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   current = snapshot;
+  boxTool.sync(snapshot);
   if (!snapshot.scene.panels.some((p) => p.id === selected)) selected = null;
   viewport.show(snapshot.scene, { frame });
   viewport.select(selected);
@@ -110,7 +112,16 @@ const PANEL_HINTS: Record<Sits, string> = {
   side: "Drag up from the ground to draw an upright panel",
 };
 
+const boxTool = new BoxTool(toolHost);
+const boxHint = () =>
+  boxTool.shape ? "Drag the box up or down to set its height, then press Done" : "Drag on the ground to draw a box";
+boxTool.onChange = (shape) => {
+  boxToolCard.update(shape, current?.display_units ?? "mm");
+  if (viewport.usingTool(boxTool)) hint.textContent = boxHint();
+};
+
 const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
+  box: { tool: boxTool, hint: boxHint },
   panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
   "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
 };
@@ -122,16 +133,19 @@ function useTool(id: string | null) {
   toolbar.setActive(entry ? id : null);
   hint.textContent = entry?.hint() ?? "";
   hint.hidden = !entry;
-  // The Panel tool brings its own card. Settings cards share one place, so
-  // the others are put away for it.
-  const drawing = entry?.tool === panelTool;
-  if (drawing) {
+  // The Box and Panel tools bring their own cards. Settings cards share one
+  // place, so the others are put away for them.
+  const drawingPanel = entry?.tool === panelTool;
+  const drawingBox = entry?.tool === boxTool;
+  if (drawingPanel || drawingBox) {
     select(null);
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
     pills.setMaterialOpen(false);
   }
-  panelToolCard.setOpen(drawing, panelTool.sits);
+  panelToolCard.setOpen(drawingPanel, panelTool.sits);
+  boxToolCard.update(boxTool.shape, current?.display_units ?? "mm");
+  boxToolCard.setOpen(drawingBox);
 }
 
 const toolbar = new Toolbar(workspace, useTool);
@@ -202,6 +216,7 @@ function openLicense() {
   select(null);
   materialCard.setOpen(false);
   panelToolCard.setOpen(false);
+  boxToolCard.setOpen(false);
   licenseCard.setOpen(true);
 }
 
@@ -237,6 +252,7 @@ const pills = new Pills(workspace, {
       select(null);
       licenseCard.setOpen(false);
       panelToolCard.setOpen(false);
+      boxToolCard.setOpen(false);
     }
     materialCard.setOpen(open);
     pills.setMaterialOpen(materialCard.open);
@@ -286,6 +302,14 @@ const panelToolCard = new PanelToolCard(
     if (viewport.usingTool(panelTool)) useTool(null);
   },
 );
+const boxToolCard = new BoxToolCard(workspace, {
+  setSize: (width, length, height) => boxTool.setSize(width, length, height),
+  done: () => useTool(null),
+  // Closing the card by hand finishes the box and puts the tool away.
+  closed: () => {
+    if (viewport.usingTool(boxTool)) useTool(null);
+  },
+});
 const panelCard = new PanelCard(workspace, {
   setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
   delete: (id) => change(api.deletePanel(id)),

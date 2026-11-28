@@ -149,6 +149,161 @@ export class PanelTool implements ViewTool {
   }
 }
 
+/** A box being drawn: its outside corners on the ground and its box height. */
+export interface BoxShape {
+  a: Vec2;
+  b: Vec2;
+  height: number;
+}
+
+/**
+ * Create ▸ Box: drag out the outside of the box on the ground, then drag the
+ * box up or down to set its height, or type its size. The box stays open to
+ * change, as one undo step, until the tool is finished or put away.
+ */
+export class BoxTool implements ViewTool {
+  cursor = "crosshair";
+  /** Told whenever the box being drawn changes, and with null when there is none. */
+  onChange: (shape: BoxShape | null) => void = () => {};
+  /** The height a new box starts at: the last one used. */
+  private height = 60;
+  private stream: Stream;
+  private box: { panels: number[]; shape: BoxShape } | null = null;
+  private drag: { kind: "outside"; start: Vec2 } | { kind: "height"; plane: Plane; from: number; before: BoxShape } | null = null;
+
+  constructor(private host: ToolHost) {
+    this.stream = new Stream(host.problem);
+  }
+
+  /** The box being drawn, if there is one. */
+  get shape(): BoxShape | null {
+    return this.box?.shape ?? null;
+  }
+
+  down(e: PointerEvent): boolean {
+    const view = this.host.viewport;
+    if (this.box) {
+      // Only a press on the box itself changes it; anywhere else turns the view.
+      const pressed = view.panelAt(e);
+      if (pressed === null || !this.box.panels.includes(pressed)) return false;
+      const { a, b } = this.box.shape;
+      const plane = view.uprightPlaneThrough([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0]);
+      const from = view.planePoint(e, plane);
+      if (!from) return false;
+      // The height changes by as far as the pointer travels up or down from here.
+      this.drag = { kind: "height", plane, from: from[1], before: this.box.shape };
+      return true;
+    }
+    const ground = view.groundPoint(e);
+    if (!ground) return false;
+    this.drag = { kind: "outside", start: snap(ground, this.units()) };
+    return true;
+  }
+
+  move(e: PointerEvent) {
+    const drag = this.drag;
+    if (!drag) return;
+    const view = this.host.viewport;
+    if (drag.kind === "outside") {
+      const ground = view.groundPoint(e);
+      if (!ground) return;
+      const end = snap(ground, this.units());
+      // Wait until the box is big enough for its material before making it.
+      const least = 2 * this.thickness();
+      if (Math.abs(end[0] - drag.start[0]) <= least || Math.abs(end[1] - drag.start[1]) <= least) return;
+      const shape = { a: drag.start, b: end, height: Math.max(this.height, this.thickness() + 1) };
+      this.stream.send(() => this.reshape(shape, e));
+    } else {
+      const point = view.planePoint(e, drag.plane);
+      if (!point || !this.box) return;
+      const pulled = drag.before.height + point[1] - drag.from;
+      const height = Math.max(snap([0, pulled], this.units())[1], Math.ceil(this.thickness() + 1));
+      const shape = { ...this.box.shape, height };
+      this.stream.send(() => this.reshape(shape, e));
+    }
+  }
+
+  up() {
+    this.drag = null;
+    this.stream.send(async () => this.host.tag(null));
+  }
+
+  cancel() {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      this.host.tag(null);
+      if (!this.box) return;
+      if (drag?.kind === "height") {
+        await this.reshape(drag.before);
+      } else {
+        this.host.show(await api.cancelStroke());
+        this.forget();
+      }
+    });
+  }
+
+  /** Give the box an exact size, keeping its lowest corner where it is. Rejects with the reason if refused. */
+  async setSize(width: number, length: number, height: number) {
+    if (!this.box) return;
+    const { a, b } = this.box.shape;
+    const corner: Vec2 = [Math.min(a[0], b[0]), Math.min(a[1], b[1])];
+    await this.reshape({ a: corner, b: [corner[0] + width, corner[1] + length], height });
+  }
+
+  /** Finish the box: it is one undo step, and the next drag starts another. */
+  finish() {
+    if (!this.box) return;
+    this.height = this.box.shape.height;
+    this.forget();
+    this.stream.send(async () => this.host.show(await api.endStroke()));
+  }
+
+  leave() {
+    this.drag = null;
+    this.host.tag(null);
+    this.finish();
+  }
+
+  /** The design changed some other way: if the box is gone, as after Undo, let go of it. */
+  sync(snapshot: Snapshot) {
+    if (this.box && !this.box.panels.every((id) => snapshot.scene.panels.some((p) => p.id === id))) this.forget();
+  }
+
+  private forget() {
+    this.box = null;
+    this.onChange(null);
+  }
+
+  private async reshape(shape: BoxShape, e?: PointerEvent) {
+    let snapshot: Snapshot;
+    if (this.box) {
+      snapshot = await api.setBox(this.box.panels, shape.a, shape.b, shape.height);
+      this.box.shape = shape;
+    } else {
+      snapshot = await api.addBox(shape.a, shape.b, shape.height);
+      // The box's five panels are the newest in the design.
+      this.box = { panels: snapshot.scene.panels.slice(-5).map((p) => p.id), shape };
+    }
+    this.host.show(snapshot);
+    this.onChange(shape);
+    if (e) this.host.tag(formatSize(sizeOf(shape), snapshot.display_units), e);
+  }
+
+  private units(): Units {
+    return this.host.snapshot().display_units;
+  }
+
+  private thickness(): number {
+    return this.host.snapshot().materials[0]?.thickness ?? 0;
+  }
+}
+
+/** A box's outside size: box width, box length and box height. */
+export function sizeOf(shape: BoxShape): [number, number, number] {
+  return [Math.abs(shape.b[0] - shape.a[0]), Math.abs(shape.b[1] - shape.a[1]), shape.height];
+}
+
 /** Modify ▸ Push/pull: drag an edge of a panel to resize it. */
 export class PushPullTool implements ViewTool {
   cursor = "default";

@@ -100,6 +100,19 @@ impl History {
         Ok(())
     }
 
+    /// Make any edit as one moment of a drag that changes several items at
+    /// once. `key` names the drag: every moment under the same key is one undo
+    /// step, as in [`History::apply_stroke`].
+    pub fn apply_stroke_edit(&mut self, label: impl Into<String>, key: ItemId, edit: Edit) -> Result<(), EditError> {
+        if self.stroke != Some(key) {
+            return self.apply_opening_stroke(label, edit, key);
+        }
+        self.document.apply(edit)?;
+        self.state = self.next_state;
+        self.next_state += 1;
+        Ok(())
+    }
+
     /// Finish a drag. The next drag, even on the same item, is its own step.
     pub fn end_stroke(&mut self) {
         self.stroke = None;

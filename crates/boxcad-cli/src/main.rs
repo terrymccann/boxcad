@@ -58,6 +58,13 @@ enum Sits {
     Side,
 }
 
+/// How a sample box's floor meets its walls.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Floor {
+    Under,
+    Inside,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Print the core library's version.
@@ -81,6 +88,32 @@ enum Command {
         /// How the panel sits: flat on the ground, or upright facing the front or the side
         #[arg(long, value_enum, default_value_t = Sits::Flat)]
         sits: Sits,
+    },
+    /// Write a project holding an open box: a floor and four walls.
+    Box {
+        /// Where to write the project, for example tray.boxcad
+        path: PathBuf,
+        /// Box width in mm, outside
+        #[arg(long, default_value_t = 200.0)]
+        width: f64,
+        /// Box length in mm, outside
+        #[arg(long, default_value_t = 120.0)]
+        length: f64,
+        /// Box height in mm, outside
+        #[arg(long, default_value_t = 80.0)]
+        height: f64,
+        /// Material thickness in mm
+        #[arg(long, default_value_t = 3.0)]
+        thickness: f64,
+        /// Laser kerf in mm
+        #[arg(long, default_value_t = 0.15)]
+        kerf: f64,
+        /// How the floor meets the walls: under them, or inside them
+        #[arg(long, value_enum, default_value_t = Floor::Under)]
+        floor: Floor,
+        /// How far a floor inside the walls is lifted off the ground, in mm
+        #[arg(long, default_value_t = 0.0)]
+        raised: f64,
     },
     /// Turn a saved project into files a laser can cut, one per sheet.
     Export {
@@ -120,6 +153,15 @@ fn main() -> ExitCode {
         Command::Sample { path, width, length, thickness, kerf, sits } => {
             sample(&path, width, length, thickness, kerf, sits)
         }
+        Command::Box { path, width, length, height, thickness, kerf, floor, raised } => {
+            use boxcad_core::boxes::{BoxShape, FloorFit};
+            let floor = match floor {
+                Floor::Under => FloorFit::Under,
+                Floor::Inside => FloorFit::Inside,
+            };
+            let shape = BoxShape { a: [0.0, 0.0], b: [width, length], height, floor, raised };
+            sample_box(&path, shape, thickness, kerf)
+        }
         Command::Info { path } => info(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
         Command::License(command) => license(command),
@@ -144,6 +186,13 @@ fn sample(path: &Path, width: f64, length: f64, thickness: f64, kerf: f64, sits:
         Sits::Side => Plane::facing_side(0.0),
     };
     let history = boxcad_core::sample::one_panel_on(plane, width, length, thickness, kerf)?;
+    file::save(path, history.document())?;
+    println!("Wrote {}", path.display());
+    Ok(())
+}
+
+fn sample_box(path: &Path, shape: boxcad_core::boxes::BoxShape, thickness: f64, kerf: f64) -> Outcome {
+    let history = boxcad_core::sample::open_box(shape, thickness, kerf)?;
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
     Ok(())

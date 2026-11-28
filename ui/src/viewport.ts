@@ -50,8 +50,10 @@ export interface ViewTool {
   up(e: PointerEvent): void;
   /** The pointer moved with nothing pressed. Mouse only, so nothing may depend on it. */
   hover?(e: PointerEvent): void;
-  /** Stop: the drag was abandoned or the tool put away. */
+  /** Stop: the drag was abandoned. */
   cancel(): void;
+  /** The tool is being put away for another, or for none. */
+  leave?(): void;
 }
 
 export class Viewport {
@@ -190,6 +192,7 @@ export class Viewport {
   /** Hand presses in the view to a tool, or to nothing. */
   setTool(tool: ViewTool | null) {
     if (this.press?.taken) this.tool?.cancel();
+    if (this.tool !== tool) this.tool?.leave?.();
     this.press = null;
     this.controls.enabled = true;
     this.tool = tool;
@@ -260,6 +263,17 @@ export class Viewport {
     if (!hit || hit.distanceTo(this.camera.position) >= this.camera.far) return null;
     const d = hit.sub(origin);
     return [d.dot(x), d.dot(y)];
+  }
+
+  /**
+   * The upright plane through a point that faces the viewer most squarely: the
+   * one to drag across when pulling something straight up or down.
+   */
+  uprightPlaneThrough(point: [number, number, number]): Plane {
+    const toward = this.camera.getWorldDirection(new THREE.Vector3());
+    return Math.abs(toward.y) >= Math.abs(toward.x)
+      ? { origin: [0, point[1], 0], x_axis: [1, 0, 0], y_axis: [0, 0, 1] }
+      : { origin: [point[0], 0, 0], x_axis: [0, 1, 0], y_axis: [0, 0, 1] };
   }
 
   /** Where on a panel's own plane the pointer is, in the panel's x and y. */
