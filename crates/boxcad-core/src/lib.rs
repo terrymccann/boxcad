@@ -43,9 +43,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_is_three_numbers() {
-        let parts: Vec<&str> = version().split('.').collect();
+    fn version_is_three_numbers_with_an_optional_pre_release_label() {
+        // Such as 0.2.0, or 0.2.0-beta.1 for a pre-release.
+        let (numbers, label) = match version().split_once('-') {
+            Some((numbers, label)) => (numbers, Some(label)),
+            None => (version(), None),
+        };
+        let parts: Vec<&str> = numbers.split('.').collect();
         assert_eq!(parts.len(), 3, "expected major.minor.patch, got {}", version());
         assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()));
+        assert!(label.is_none_or(|l| !l.is_empty()));
     }
 }
