@@ -199,7 +199,7 @@ pub enum ModelError {
     BadParameterName(String),
     #[error("two parameters are both named \"{0}\"")]
     DuplicateParameterName(String),
-    #[error("{what} must be {rule}, but is {value}")]
+    #[error("{what} must be {rule}")]
     BadNumber { what: String, rule: &'static str, value: f64 },
     #[error("sketch \"{0}\" has a plane whose axes are not unit length and at right angles")]
     BadPlane(String),
@@ -270,11 +270,10 @@ impl Document {
         for m in &self.materials {
             claim(m.id.0)?;
             named(&m.name, "a material")?;
-            let what = |field: &str| format!("the {field} of material \"{}\"", m.name);
-            positive(m.thickness, || what("thickness"))?;
-            not_negative(m.kerf, || what("kerf"))?;
-            positive(m.sheet.width, || what("sheet width"))?;
-            positive(m.sheet.height, || what("sheet height"))?;
+            positive(m.thickness, || "Material thickness".into())?;
+            not_negative(m.kerf, || "Material kerf".into())?;
+            positive(m.sheet.width, || "Sheet width".into())?;
+            positive(m.sheet.height, || "Sheet height".into())?;
         }
 
         for s in &self.sketches {
@@ -312,7 +311,7 @@ impl Document {
             if !names.insert(p.name.as_str()) {
                 return Err(ModelError::DuplicateParameterName(p.name.clone()));
             }
-            finite(p.value, || format!("parameter \"{}\"", p.name))?;
+            finite(p.value, || format!("Parameter \"{}\"", p.name))?;
         }
         Ok(())
     }
@@ -371,20 +370,20 @@ fn check_shape(shape: &Shape, sketch: &str) -> Result<(), ModelError> {
     };
     match shape {
         Shape::Line { from, to } => {
-            point(from, "a line's start")?;
-            point(to, "a line's end")?;
+            point(from, "A line's start")?;
+            point(to, "A line's end")?;
             let length = (to[0] - from[0]).hypot(to[1] - from[1]);
-            positive(length, || what("a line's length"))
+            positive(length, || what("A line's length"))
         }
         Shape::Arc { center, radius, start_angle, end_angle } => {
-            point(center, "an arc's center")?;
-            positive(*radius, || what("an arc's radius"))?;
-            finite(*start_angle, || what("an arc's start angle"))?;
-            finite(*end_angle, || what("an arc's end angle"))
+            point(center, "An arc's center")?;
+            positive(*radius, || what("An arc's radius"))?;
+            finite(*start_angle, || what("An arc's start angle"))?;
+            finite(*end_angle, || what("An arc's end angle"))
         }
         Shape::Circle { center, radius } => {
-            point(center, "a circle's center")?;
-            positive(*radius, || what("a circle's radius"))
+            point(center, "A circle's center")?;
+            positive(*radius, || what("A circle's radius"))
         }
     }
 }

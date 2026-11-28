@@ -129,7 +129,9 @@ mod tests {
             assert!(matches!(problem, EditError::Invalid(ModelError::BadNumber { .. })), "{thickness}, {kerf}");
         }
         let message = h.set_material_numbers(id, 0.0, 0.15).unwrap_err().to_string();
-        assert_eq!(message, "the thickness of material \"Birch ply\" must be greater than zero, but is 0");
+        assert_eq!(message, "Material thickness must be greater than zero");
+        let message = h.set_material_numbers(id, 3.0, -1.0).unwrap_err().to_string();
+        assert_eq!(message, "Material kerf must be zero or more");
         assert!(matches!(h.set_material_numbers(MaterialId(99), 3.0, 0.1), Err(EditError::NotFound(_))));
         assert!(!h.can_undo());
     }

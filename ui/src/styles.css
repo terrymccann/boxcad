@@ -364,7 +364,7 @@ input {
   transform: translateX(-50%);
   gap: 16px;
   min-height: 44px;
-  padding: 0 6px 0 16px;
+  padding: 0 5px 0 16px;
   border-radius: 22px;
   white-space: nowrap;
 }
@@ -383,21 +383,37 @@ input {
   font-size: 14px;
 }
 
+/* The material is the one part of the readout that can be pressed, so it is
+   drawn as a button: outlined, with an arrow showing that it opens a card. */
 .readout-material {
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 18px;
-  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 17px;
+  background: var(--track);
+}
+
+.readout-material svg {
+  color: var(--label);
+  transition: transform 0.15s;
 }
 
 .readout-material:active,
 .readout-material[aria-expanded="true"] {
+  border-color: transparent;
   background: var(--active-bg);
 }
 
+.readout-material[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
 .readout-material[aria-expanded="true"] .readout-label,
-.readout-material[aria-expanded="true"] .readout-value {
+.readout-material[aria-expanded="true"] .readout-value,
+.readout-material[aria-expanded="true"] svg {
   color: var(--active-text);
 }
 

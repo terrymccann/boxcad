@@ -134,7 +134,7 @@ export class MaterialCard {
     const kerf = parseLength(this.kerf.input.value, this.units);
     if (thickness === null || kerf === null) {
       const which = thickness === null ? "Thickness" : "Kerf";
-      this.fail(`${which} needs a number, such as 3, 2.8 or 1/8.`);
+      this.fail(`${which} must be a number`);
       return;
     }
     void this.run(() => this.actions.setNumbers(material.id, thickness, kerf));
@@ -144,8 +144,7 @@ export class MaterialCard {
     try {
       await change();
     } catch (reason) {
-      const text = String(reason);
-      this.fail(text.charAt(0).toUpperCase() + text.slice(1) + ".");
+      this.fail(String(reason));
     }
   }
 

@@ -63,9 +63,9 @@ export function browserPreview(): Api {
     },
     setMaterialNumbers: async (_id, thickness, kerf) => {
       if (!(thickness > 0)) {
-        throw `the thickness of material "Birch ply" must be greater than zero, but is ${thickness}`;
+        throw "Material thickness must be greater than zero";
       }
-      if (!(kerf >= 0)) throw `the kerf of material "Birch ply" must be zero or more, but is ${kerf}`;
+      if (!(kerf >= 0)) throw "Material kerf must be zero or more";
       change("Change material", (s) => {
         s.materials[0].thickness = thickness;
         s.materials[0].kerf = kerf;
