@@ -1,7 +1,7 @@
 //! The project file: versioned JSON that describes the design and nothing else.
 //!
 //! ```json
-//! { "format": "boxcad-project", "version": 1, "app_version": "0.1.0", "document": { } }
+//! { "format": "boxcad-project", "version": 2, "app_version": "0.1.0", "document": { } }
 //! ```
 //!
 //! `version` counts changes to the file's layout, not app releases. A file with
@@ -16,7 +16,7 @@ use std::path::Path;
 /// Marks a JSON file as a Box CAD project.
 pub const FORMAT: &str = "boxcad-project";
 /// The layout version this app writes.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// The file extension for projects, without the dot.
 pub const EXTENSION: &str = "boxcad";
 
@@ -73,8 +73,20 @@ pub fn from_json(text: &str) -> Result<Document, FileError> {
 
 /// Bring a stored document from an older layout up to the current one. Each
 /// future layout change adds one step here, so any old file still opens.
-fn migrate(document: Value, _from: u64) -> Value {
-    // Version 1 is the first layout; there is nothing older to convert yet.
+fn migrate(mut document: Value, from: u64) -> Value {
+    if from < 2 {
+        // Version 2 calls a sheet's second dimension its length, not its height.
+        for material in document.get_mut("materials").and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(sheet) = material.get_mut("sheet").and_then(Value::as_object_mut)
+                && let Some(height) = sheet.remove("height")
+            {
+                sheet.insert("length".to_owned(), height);
+            }
+            if material.get("grain").and_then(Value::as_str) == Some("along_height") {
+                material["grain"] = Value::from("along_length");
+            }
+        }
+    }
     document
 }
 

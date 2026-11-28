@@ -19,7 +19,8 @@ pub enum DisplayUnits {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SheetSize {
     pub width: f64,
-    pub height: f64,
+    /// The sheet's other dimension: how long it is.
+    pub length: f64,
 }
 
 /// Which way the grain runs on a sheet, if it matters.
@@ -29,7 +30,7 @@ pub enum Grain {
     #[default]
     None,
     AlongWidth,
-    AlongHeight,
+    AlongLength,
 }
 
 /// A sheet stock.
@@ -273,7 +274,7 @@ impl Document {
             positive(m.thickness, || "Material thickness".into())?;
             not_negative(m.kerf, || "Material kerf".into())?;
             positive(m.sheet.width, || "Sheet width".into())?;
-            positive(m.sheet.height, || "Sheet height".into())?;
+            positive(m.sheet.length, || "Sheet length".into())?;
         }
 
         for s in &self.sketches {

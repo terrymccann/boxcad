@@ -99,7 +99,7 @@ function drawSheet(sheet: FlatSheet, index: number, total: number, units: Units)
   // An oversized part runs past the sheet, so the drawing grows to show all of it.
   const reach = sheet.parts.flatMap((p) => p.cuts.flat());
   const width = Math.max(sheet.width, ...reach.map((p) => p[0] + 3));
-  const height = Math.max(sheet.height, ...reach.map((p) => p[1] + 3));
+  const height = Math.max(sheet.length, ...reach.map((p) => p[1] + 3));
 
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -108,9 +108,9 @@ function drawSheet(sheet: FlatSheet, index: number, total: number, units: Units)
 
   const edge = document.createElementNS(SVG, "rect");
   edge.setAttribute("x", "0");
-  edge.setAttribute("y", String(height - sheet.height));
+  edge.setAttribute("y", String(height - sheet.length));
   edge.setAttribute("width", String(sheet.width));
-  edge.setAttribute("height", String(sheet.height));
+  edge.setAttribute("height", String(sheet.length));
   edge.setAttribute("fill", "#3a2f22");
   edge.setAttribute("stroke", "#8f6f45");
   edge.setAttribute("vector-effect", "non-scaling-stroke");
@@ -130,9 +130,10 @@ function drawSheet(sheet: FlatSheet, index: number, total: number, units: Units)
   }
 
   const caption = document.createElement("figcaption");
-  const size = `${formatLength(sheet.width, units, false)} × ${formatLength(sheet.height, units)}`;
+  const size = `${formatLength(sheet.width, units, false)} × ${formatLength(sheet.length, units)}`;
   const which = total > 1 ? `Sheet ${index + 1} of ${total}: ` : "";
-  caption.textContent = `${which}${sheet.material}, ${size}`;
+  // The size is the material's sheet, not the laser's bed, and says so.
+  caption.textContent = `${which}${sheet.material} sheet, ${size}`;
   figure.append(svg, caption);
   return figure;
 }

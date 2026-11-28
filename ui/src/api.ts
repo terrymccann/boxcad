@@ -42,8 +42,8 @@ export interface Material {
   name: string;
   thickness: number;
   kerf: number;
-  sheet: { width: number; height: number };
-  grain: "none" | "along_width" | "along_height";
+  sheet: { width: number; length: number };
+  grain: "none" | "along_width" | "along_length";
 }
 
 /** One part as it will be cut, on its sheet. */
@@ -63,7 +63,7 @@ export interface FlatSheet {
   thickness: number;
   kerf: number;
   width: number;
-  height: number;
+  length: number;
   parts: FlatPart[];
 }
 
@@ -120,6 +120,9 @@ export const api = {
   /** Thickness and kerf in millimeters. */
   setMaterialNumbers: (id: number, thickness: number, kerf: number) =>
     ask("set_material_numbers", { id, thickness, kerf }),
+  /** The size of the sheets a material comes in, in millimeters. */
+  setMaterialSheet: (id: number, width: number, length: number) =>
+    ask("set_material_sheet", { id, width, length }),
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
   /** Start drawing a rectangular panel on the ground between two corners. */
   addPanel: (a: Vec2, b: Vec2) => ask("add_panel", { a, b }),
