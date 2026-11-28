@@ -11,6 +11,9 @@ export interface PillActions {
   open(): void;
   save(): void;
   saveAs(): void;
+  openLicense(): void;
+  /** A few words on the license or trial, for the menu. */
+  licenseInBrief(): string;
   toggleFlatParts(): void;
   exportAs(format: "svg" | "lbrn2"): void;
   undo(): void;
@@ -47,6 +50,7 @@ export class Pills {
       { label: "Open…", detail: `${command}O`, run: actions.open },
       { label: "Save", detail: `${command}S`, run: actions.save },
       { label: "Save as…", detail: `⇧${command}S`, run: actions.saveAs },
+      { label: "License…", detail: actions.licenseInBrief, run: actions.openLicense },
     ]);
 
     const bar = document.createElement("div");

@@ -731,3 +731,55 @@ input {
   background: var(--ok-bg);
   color: var(--ok-text);
 }
+
+/* ---- License card ----------------------------------------------------------- */
+
+.license-status {
+  margin: 4px 0 4px;
+  font-weight: 600;
+}
+
+.license-detail {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+}
+
+.license-label {
+  display: block;
+  color: var(--label);
+}
+
+.license-label textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: none;
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.license-label textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  outline: none;
+}
+
+.card-button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #ffffff;
+  margin-bottom: 10px;
+}
+
+.card-button.primary:active {
+  background: var(--accent);
+  opacity: 0.85;
+}

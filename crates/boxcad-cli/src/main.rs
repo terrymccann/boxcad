@@ -15,6 +15,42 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum LicenseCommand {
+    /// Create a new signing key. Run this once, on a computer you trust. The
+    /// private half is written to a file that only you should ever hold.
+    NewKey {
+        /// The folder to write the private key file into
+        folder: PathBuf,
+    },
+    /// Issue a license key for a buyer, signed with the private key.
+    Issue {
+        /// The private key file made by `license new-key`
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        email: String,
+        /// The last day whose releases the license unlocks, as YYYY-MM-DD
+        #[arg(long)]
+        updates_until: String,
+        /// The store's reference for the purchase
+        #[arg(long, default_value = "")]
+        order: String,
+        /// A product the license covers. Repeat for a bundle.
+        #[arg(long = "product", default_values_t = [boxcad_core::license::PRODUCT.to_owned()])]
+        products: Vec<String>,
+    },
+    /// Read a license key and say whether this build of the app would accept it.
+    Check {
+        license: String,
+        /// Check against this public key instead of the ones built into the app
+        #[arg(long)]
+        public_key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Print the core library's version.
     Version,
@@ -47,7 +83,16 @@ enum Command {
     Serve {
         #[arg(long, default_value_t = 4175)]
         port: u16,
+        /// Pretend the app was first run on this day (YYYY-MM-DD), to try the trial at any age
+        #[arg(long)]
+        first_run: Option<String>,
+        /// Accept licenses signed by this public key instead of the app's own
+        #[arg(long)]
+        public_key: Option<String>,
     },
+    /// Create the license signing key, issue licenses, and check them.
+    #[command(subcommand)]
+    License(LicenseCommand),
     /// Open a project, check it, and list what it holds.
     Info {
         /// The project file to read
@@ -65,7 +110,8 @@ fn main() -> ExitCode {
             sample(&path, width, length, thickness, kerf)
         }
         Command::Info { path } => info(&path),
-        Command::Serve { port } => serve(port),
+        Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
+        Command::License(command) => license(command),
         Command::Export { project, output } => export(&project, &output),
     };
     match result {
@@ -127,12 +173,19 @@ fn info(path: &Path) -> Outcome {
 }
 
 /// Answer the interface's requests over HTTP, exactly as the app's shell does.
-fn serve(port: u16) -> Outcome {
+fn serve(port: u16, first_run: Option<String>, public_key: Option<String>) -> Outcome {
     use tiny_http::{Header, Method, Response, Server};
 
     let server = Server::http(("127.0.0.1", port)).map_err(|e| format!("could not listen on port {port}: {e}"))?;
     println!("Serving a new design at http://127.0.0.1:{port}/request");
-    let mut design = boxcad_core::session::new_design();
+    // The license record stays in memory, so this never touches the real app's.
+    use boxcad_core::license::{Date, LicenseStore, PUBLIC_KEYS, release_date};
+    let first_run = match first_run {
+        Some(text) => text.parse::<Date>().map_err(|()| "--first-run must be a date as YYYY-MM-DD")?,
+        None => Date::today(),
+    };
+    let keys: Vec<&str> = public_key.as_deref().map_or_else(|| PUBLIC_KEYS.to_vec(), |key| vec![key]);
+    let mut design = boxcad_core::App::with(LicenseStore::open(None, &keys, first_run), Date::today, release_date());
     let header = |name: &str, value: &str| Header::from_bytes(name, value).expect("a valid header");
 
     for mut incoming in server.incoming_requests() {
@@ -170,6 +223,58 @@ fn export(project: &Path, output: &Path) -> Outcome {
     }
     for written in write(&flat, output, format)? {
         println!("Wrote {}", written.display());
+    }
+    Ok(())
+}
+
+const PRIVATE_KEY_FILE: &str = "boxcad-license-private.key";
+
+fn license(command: LicenseCommand) -> Outcome {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
+    use boxcad_core::license::{License, PUBLIC_KEYS};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    match command {
+        LicenseCommand::NewKey { folder } => {
+            let file = folder.join(PRIVATE_KEY_FILE);
+            if file.exists() {
+                return Err(format!("{} already exists. It is never overwritten: losing it would strand every license it signed", file.display()).into());
+            }
+            let key = SigningKey::generate(&mut rand_core::OsRng);
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(&file, BASE64.encode(key.to_bytes()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+            }
+            println!("Private key written to {}", file.display());
+            println!("Keep that file safe and private. Anyone who has it can issue licenses.");
+            println!();
+            println!("Public key (safe to share, and built into the app):");
+            println!("{}", BASE64.encode(key.verifying_key().as_bytes()));
+        }
+        LicenseCommand::Issue { key, name, email, updates_until, order, products } => {
+            let bytes: [u8; 32] = BASE64
+                .decode(std::fs::read_to_string(&key)?.trim())
+                .ok()
+                .and_then(|b| b.try_into().ok())
+                .ok_or("that file is not a Box CAD license private key")?;
+            let updates_until = updates_until.parse().map_err(|()| "--updates-until must be a date as YYYY-MM-DD")?;
+            let license = License { products, name, email, updates_until, order };
+            let signature = SigningKey::from_bytes(&bytes).sign(&license.signed_bytes());
+            println!("{}", license.to_key(&signature.to_bytes()));
+        }
+        LicenseCommand::Check { license, public_key } => {
+            let keys: Vec<&str> = public_key.as_deref().map_or_else(|| PUBLIC_KEYS.to_vec(), |key| vec![key]);
+            if keys.is_empty() {
+                return Err("this build has no license public key built in yet".into());
+            }
+            let license = License::from_key(&license, &keys)?;
+            println!("Valid. Issued to {} <{}>", license.name, license.email);
+            println!("Covers {} and every version released through {}", license.products.join(", "), license.updates_until);
+        }
     }
     Ok(())
 }

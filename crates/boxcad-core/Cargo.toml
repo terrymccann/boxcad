@@ -11,3 +11,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 cavalier_contours = "0.9"
+base64 = "0.22"
+# Checks license signatures. Verification only: the core never signs.
+ed25519-dalek = "2"
+
+[dev-dependencies]
+# Tests sign throwaway licenses with keys that exist only while a test runs.
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }

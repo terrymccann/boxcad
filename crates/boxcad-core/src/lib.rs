@@ -14,6 +14,7 @@ pub mod file;
 pub mod flat;
 pub mod history;
 pub mod id;
+pub mod license;
 pub mod model;
 pub mod offset;
 pub mod outline;
@@ -25,7 +26,7 @@ pub mod session;
 pub use edit::{Edit, EditError, Item, ItemId};
 pub use history::History;
 pub use scene::{EdgeView, PanelView, Scene, scene};
-pub use session::{Request, Snapshot};
+pub use session::{App, AppSnapshot, Request, Snapshot};
 pub use id::{EntityId, MaterialId, PanelId, ParameterId, SketchId};
 pub use model::{
     DisplayUnits, Document, Entity, Grain, Material, ModelError, Panel, Parameter, ParameterUnit,
