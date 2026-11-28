@@ -9,6 +9,7 @@ import { PanelCard } from "./panel-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
 import { PanelTool, PushPullTool, type ToolHost } from "./tools";
+import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { Viewport, type ViewTool } from "./viewport";
 
@@ -203,6 +204,8 @@ const pills = new Pills(workspace, {
   save: file(files.save),
   saveAs: file(files.saveAs),
   openLicense,
+  checkForUpdates: () => void checkForUpdates(updatePill, updateHost, true),
+  versionInBrief: () => (version ? `Version ${version}` : ""),
   licenseInBrief: () => (current ? standingInBrief(current.license) : ""),
   toggleFlatParts: () => flatCard.setOpen(!flatCard.open),
   exportAs: (format) => file(() => files.exportAs(format))(),
@@ -219,6 +222,23 @@ const pills = new Pills(workspace, {
     pills.setMaterialOpen(materialCard.open);
   },
 });
+// ---- Updates -----------------------------------------------------------------
+
+const updateHost: UpdateHost = {
+  license: () => current?.license ?? null,
+  say: (message, good) => (good ? confirmDone(message) : notify(message)),
+};
+const updatePill = new UpdatePill(workspace, updateHost);
+let version: string | null = null;
+void appVersion().then((v) => (version = v));
+// Look once at launch, quietly. Nothing installs without a press of the button.
+void checkForUpdates(updatePill, updateHost, false);
+// For looking at the offer in a plain browser while working on the interface.
+const preview = new URLSearchParams(location.search).get("preview-update");
+if (preview && !inApp) {
+  updatePill.offer({ version: "0.2.0", released: preview, install: () => new Promise(() => {}) });
+}
+
 const flatCard = new FlatCard(workspace, (open) => pills.setFlatPartsOpen(open));
 pills.setFlatPartsOpen(flatCard.open);
 const materialCard = new MaterialCard(workspace, {

@@ -12,6 +12,9 @@ export interface PillActions {
   save(): void;
   saveAs(): void;
   openLicense(): void;
+  checkForUpdates(): void;
+  /** The running version, for the menu. */
+  versionInBrief(): string;
   /** A few words on the license or trial, for the menu. */
   licenseInBrief(): string;
   toggleFlatParts(): void;
@@ -51,6 +54,7 @@ export class Pills {
       { label: "Save", detail: `${command}S`, run: actions.save },
       { label: "Save as…", detail: `⇧${command}S`, run: actions.saveAs },
       { label: "License…", detail: actions.licenseInBrief, run: actions.openLicense },
+      { label: "Check for updates…", detail: actions.versionInBrief, run: actions.checkForUpdates },
     ]);
 
     const bar = document.createElement("div");
