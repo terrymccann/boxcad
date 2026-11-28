@@ -25,9 +25,9 @@ enum Command {
         /// Panel width in mm
         #[arg(long, default_value_t = 200.0)]
         width: f64,
-        /// Panel depth in mm
+        /// Panel length in mm
         #[arg(long, default_value_t = 120.0)]
-        depth: f64,
+        length: f64,
         /// Material thickness in mm
         #[arg(long, default_value_t = 3.0)]
         thickness: f64,
@@ -61,8 +61,8 @@ fn main() -> ExitCode {
             println!("boxcad-core {}", boxcad_core::version());
             Ok(())
         }
-        Command::Sample { path, width, depth, thickness, kerf } => {
-            sample(&path, width, depth, thickness, kerf)
+        Command::Sample { path, width, length, thickness, kerf } => {
+            sample(&path, width, length, thickness, kerf)
         }
         Command::Info { path } => info(&path),
         Command::Serve { port } => serve(port),
@@ -79,8 +79,8 @@ fn main() -> ExitCode {
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-fn sample(path: &Path, width: f64, depth: f64, thickness: f64, kerf: f64) -> Outcome {
-    let history = boxcad_core::sample::one_panel(width, depth, thickness, kerf)?;
+fn sample(path: &Path, width: f64, length: f64, thickness: f64, kerf: f64) -> Outcome {
+    let history = boxcad_core::sample::one_panel(width, length, thickness, kerf)?;
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
     Ok(())

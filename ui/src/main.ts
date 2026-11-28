@@ -201,7 +201,7 @@ const materialCard = new MaterialCard(workspace, {
   closed: () => pills.setMaterialOpen(false),
 });
 const panelCard = new PanelCard(workspace, {
-  setSize: (id, width, depth) => change(api.setPanelSize(id, width, depth)),
+  setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
   delete: (id) => change(api.deletePanel(id)),
   closed: () => {
     if (selected !== null) select(null);

@@ -75,7 +75,9 @@ export class FlatCard {
 
     // Say how the paths were prepared, so the kerf in use is never a surprise.
     const kerfs = [...new Set(sheets.map((s) => formatLength(s.kerf, snapshot.display_units)))];
-    this.kerf.textContent = kerfs.length ? `Cut paths are adjusted for a ${kerfs.join(" and ")} kerf.` : "";
+    this.kerf.textContent = kerfs.length
+      ? `Cut paths are already adjusted for a ${kerfs.join(" and ")} kerf. Leave kerf offset off in your laser software, or it is applied twice.`
+      : "";
     this.kerf.hidden = !kerfs.length;
 
     this.notes.replaceChildren(

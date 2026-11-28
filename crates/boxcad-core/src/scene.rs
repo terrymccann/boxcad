@@ -41,10 +41,10 @@ pub struct PanelView {
     pub outline: Vec<[f64; 2]>,
     /// Holes, each clockwise.
     pub holes: Vec<Vec<[f64; 2]>>,
-    /// The outline's overall width and depth, along its own x and y.
+    /// The outline's overall width and length, along its own x and y.
     pub size: [f64; 2],
     /// Whether the outline is a plain rectangle, which can be sized by typing
-    /// a width and depth and by dragging its edges.
+    /// a width and length and by dragging its edges.
     pub rectangular: bool,
     /// The outline's straight edges.
     pub edges: Vec<EdgeView>,

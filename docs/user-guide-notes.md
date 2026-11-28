@@ -1,0 +1,32 @@
+# Notes for the user guide
+
+Things users need to be told, collected as they come up during the build so the
+guide and the in-app wording can be written from them. Not yet a guide.
+
+## Kerf is applied once, by Box CAD
+
+Box CAD's exported cut paths are already adjusted for the material's kerf: the
+outside edge of every part is moved out by half the kerf, and holes are moved in
+by the same amount, so the cut part measures what was drawn.
+
+Most laser software has its own kerf setting. If it is also turned on, the
+adjustment is applied twice and every part comes out too big. In LightBurn the
+setting is **Kerf Offset** on each layer; it should be left at 0 for files from
+Box CAD. A `.lbrn2` exported by Box CAD carries its own Cut layer with no kerf
+offset. An imported SVG lands on whatever layer settings the user already has,
+so that is where a stray kerf offset is most likely.
+
+The two numbers also mean different things. Box CAD's kerf is the full width of
+the cut. LightBurn's Kerf Offset is how far the path is moved, which is half of
+that. Someone copying a value from one to the other needs to halve or double it.
+
+Where the app says this today: the flat parts card, the notes inside an
+exported LightBurn project, and the title inside an exported SVG.
+
+Confirmed on Terry's laser on November 28, 2026: a 0.15 mm kerf in Box CAD with
+no kerf offset in LightBurn cut a panel to its exact drawn size.
+
+## Names for sizes
+
+A panel or a sheet has a thickness, a width and a length. Height is only used
+for an assembled box.

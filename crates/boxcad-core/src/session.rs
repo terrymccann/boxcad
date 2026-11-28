@@ -65,7 +65,7 @@ pub enum Request {
     /// Start drawing a rectangular panel on the ground between two corners.
     AddPanel { a: [f64; 2], b: [f64; 2] },
     SetPanelRect { id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool },
-    SetPanelSize { id: PanelId, width: f64, depth: f64 },
+    SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
     DeletePanel { id: PanelId },
     /// A drag has finished: the next one is its own undo step.
@@ -147,7 +147,7 @@ impl History {
             Request::SetDisplayUnits { units } => self.set_display_units(units).map_err(Into::into),
             Request::AddPanel { a, b } => self.add_panel(a, b).map(|_| ()),
             Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
-            Request::SetPanelSize { id, width, depth } => self.set_panel_size(id, width, depth),
+            Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
             Request::EndStroke => {
@@ -217,7 +217,7 @@ impl History {
             Plane::ground(),
             rect.min,
             rect.width(),
-            rect.depth(),
+            rect.length(),
             sides,
         );
         let panel = Panel {
@@ -243,10 +243,10 @@ impl History {
         self.reshape(id, "Resize panel", in_drag, |_, _| Ok(rect))
     }
 
-    /// Set a rectangular panel's width and depth, keeping its lowest corner where it is.
-    pub fn set_panel_size(&mut self, id: PanelId, width: f64, depth: f64) -> Result<(), SessionError> {
+    /// Set a rectangular panel's width and length, keeping its lowest corner where it is.
+    pub fn set_panel_size(&mut self, id: PanelId, width: f64, length: f64) -> Result<(), SessionError> {
         self.reshape(id, "Resize panel", false, |_, now| {
-            checked(Rect { min: now.min, max: [now.min[0] + width, now.min[1] + depth] })
+            checked(Rect { min: now.min, max: [now.min[0] + width, now.min[1] + length] })
         })
     }
 
@@ -342,12 +342,12 @@ fn export_error(path: &std::path::Path, problem: crate::export::ExportError) -> 
     }
 }
 
-/// A rectangle a panel may have: real numbers, with some width and some depth.
+/// A rectangle a panel may have: real numbers, with some width and some length.
 fn checked(rect: Rect) -> Result<Rect, SessionError> {
     let real = rect.min.iter().chain(&rect.max).all(|v| v.is_finite());
     if !real || rect.width() <= 0.0 {
         Err(SessionError::TooSmall("width"))
-    } else if rect.depth() <= 0.0 {
+    } else if rect.length() <= 0.0 {
         Err(SessionError::TooSmall("length"))
     } else {
         Ok(rect)
@@ -628,7 +628,7 @@ mod tests {
         ask(r#"{"command":"end_stroke"}"#).unwrap();
         let s = ask(&format!(r#"{{"command":"move_panel_edge","args":{{"id":{id},"edge":{edge},"to":[250,0],"in_drag":false}}}}"#)).unwrap();
         assert_eq!(s.scene.panels[0].size, [250.0, 120.0]);
-        let s = ask(&format!(r#"{{"command":"set_panel_size","args":{{"id":{id},"width":80,"depth":40}}}}"#)).unwrap();
+        let s = ask(&format!(r#"{{"command":"set_panel_size","args":{{"id":{id},"width":80,"length":40}}}}"#)).unwrap();
         assert_eq!((s.scene.panels[0].size, s.undo.as_deref()), ([80.0, 40.0], Some("Resize panel")));
         let s = ask(r#"{"command":"set_display_units","args":{"units":"in"}}"#).unwrap();
         assert_eq!(s.display_units, DisplayUnits::Inches);

@@ -106,11 +106,11 @@ impl Sketch {
         plane: Plane,
         corner: [f64; 2],
         width: f64,
-        depth: f64,
+        length: f64,
         entity_ids: [EntityId; 4],
     ) -> Self {
         let [x, y] = corner;
-        let points = [[x, y], [x + width, y], [x + width, y + depth], [x, y + depth]];
+        let points = [[x, y], [x + width, y], [x + width, y + length], [x, y + length]];
         let entities = (0..4)
             .map(|i| Entity {
                 id: entity_ids[i],
