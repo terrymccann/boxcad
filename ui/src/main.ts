@@ -6,9 +6,10 @@ import { FlatCard } from "./flat-card";
 import { LicenseCard, standingInBrief } from "./license-card";
 import { MaterialCard } from "./material-card";
 import { PanelCard } from "./panel-card";
+import { PanelToolCard } from "./panel-tool-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { PanelTool, PushPullTool, type ToolHost } from "./tools";
+import { PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { Viewport, type ViewTool } from "./viewport";
@@ -102,9 +103,16 @@ const toolHost: ToolHost = {
   },
 };
 
-const TOOLS: Record<string, { tool: ViewTool; hint: string }> = {
-  panel: { tool: new PanelTool(toolHost), hint: "Drag on the ground to draw a panel" },
-  "push-pull": { tool: new PushPullTool(toolHost), hint: "Drag an edge of a panel to resize it" },
+const panelTool = new PanelTool(toolHost);
+const PANEL_HINTS: Record<Sits, string> = {
+  flat: "Drag on the ground to draw a panel",
+  front: "Drag up from the ground to draw an upright panel",
+  side: "Drag up from the ground to draw an upright panel",
+};
+
+const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
+  panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
+  "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
 };
 
 /** Take up a tool by its id, or go back to selecting with null. */
@@ -112,8 +120,18 @@ function useTool(id: string | null) {
   const entry = id ? TOOLS[id] : undefined;
   viewport.setTool(entry?.tool ?? null);
   toolbar.setActive(entry ? id : null);
-  hint.textContent = entry?.hint ?? "";
+  hint.textContent = entry?.hint() ?? "";
   hint.hidden = !entry;
+  // The Panel tool brings its own card. Settings cards share one place, so
+  // the others are put away for it.
+  const drawing = entry?.tool === panelTool;
+  if (drawing) {
+    select(null);
+    materialCard.setOpen(false);
+    licenseCard.setOpen(false);
+    pills.setMaterialOpen(false);
+  }
+  panelToolCard.setOpen(drawing, panelTool.sits);
 }
 
 const toolbar = new Toolbar(workspace, useTool);
@@ -183,6 +201,7 @@ function mayExport(snapshot: Snapshot): boolean {
 function openLicense() {
   select(null);
   materialCard.setOpen(false);
+  panelToolCard.setOpen(false);
   licenseCard.setOpen(true);
 }
 
@@ -217,6 +236,7 @@ const pills = new Pills(workspace, {
     if (open) {
       select(null);
       licenseCard.setOpen(false);
+      panelToolCard.setOpen(false);
     }
     materialCard.setOpen(open);
     pills.setMaterialOpen(materialCard.open);
@@ -255,6 +275,17 @@ const licenseCard = new LicenseCard(workspace, {
   remove: () => change(api.removeLicense()),
   closed: () => {},
 });
+const panelToolCard = new PanelToolCard(
+  workspace,
+  (sits) => {
+    panelTool.sits = sits;
+    hint.textContent = PANEL_HINTS[sits];
+  },
+  // Closing the card by hand puts the tool away with it.
+  () => {
+    if (viewport.usingTool(panelTool)) useTool(null);
+  },
+);
 const panelCard = new PanelCard(workspace, {
   setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
   delete: (id) => change(api.deletePanel(id)),

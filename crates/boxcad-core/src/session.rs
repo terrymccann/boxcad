@@ -40,6 +40,8 @@ pub enum SessionError {
     TooSmall(&'static str),
     #[error("Only rectangular panels can be resized this way for now")]
     NotRectangular,
+    #[error("A panel must lie on a flat plane with square axes")]
+    BadPlane,
 }
 
 /// Something the interface asks of the open design. This is the whole of what
@@ -65,8 +67,14 @@ pub enum Request {
     /// The size of the sheets a material comes in, in millimeters.
     SetMaterialSheet { id: MaterialId, width: f64, length: f64 },
     SetDisplayUnits { units: DisplayUnits },
-    /// Start drawing a rectangular panel on the ground between two corners.
-    AddPanel { a: [f64; 2], b: [f64; 2] },
+    /// Start drawing a rectangular panel between two corners, given in the
+    /// x and y of the plane it is drawn on. Without a plane it lies on the ground.
+    AddPanel {
+        a: [f64; 2],
+        b: [f64; 2],
+        #[serde(default = "Plane::ground")]
+        plane: Plane,
+    },
     SetPanelRect { id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool },
     SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
@@ -211,7 +219,7 @@ impl History {
                 self.set_material_sheet(id, width, length).map_err(Into::into)
             }
             Request::SetDisplayUnits { units } => self.set_display_units(units).map_err(Into::into),
-            Request::AddPanel { a, b } => self.add_panel(a, b).map(|_| ()),
+            Request::AddPanel { a, b, plane } => self.add_panel_on(plane, a, b).map(|_| ()),
             Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
@@ -267,7 +275,17 @@ impl History {
     /// opposite corners. This begins a drag: resizing the new panel with
     /// `in_drag` set folds into the same undo step until the drag ends.
     pub fn add_panel(&mut self, a: [f64; 2], b: [f64; 2]) -> Result<PanelId, SessionError> {
+        self.add_panel_on(Plane::ground(), a, b)
+    }
+
+    /// Start drawing a rectangular panel on any plane: lying flat, standing
+    /// upright, wherever the plane is. `a` and `b` are opposite corners in the
+    /// plane's own x and y. Like [`History::add_panel`], this begins a drag.
+    pub fn add_panel_on(&mut self, plane: Plane, a: [f64; 2], b: [f64; 2]) -> Result<PanelId, SessionError> {
         let rect = checked(Rect::spanning(a, b))?;
+        if !plane.is_sound() {
+            return Err(SessionError::BadPlane);
+        }
         let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?.id;
         let number = 1 + self
             .document()
@@ -282,7 +300,7 @@ impl History {
         let outline = Sketch::rectangle(
             sketch_id,
             format!("Panel {number} outline"),
-            Plane::ground(),
+            plane,
             rect.min,
             rect.width(),
             rect.length(),
@@ -685,6 +703,110 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_can_be_drawn_standing_upright_facing_either_way() {
+        // Facing the front, 40 mm back: its width runs along X and its length runs up.
+        let mut h = new_design();
+        let id = h.add_panel_on(Plane::facing_front(40.0), [10.0, 0.0], [210.0, 80.0]).unwrap();
+        h.end_stroke();
+        let p = h.snapshot().scene.panels[0].clone();
+        assert_eq!((p.id, p.size, p.rectangular), (id, [200.0, 80.0], true));
+        assert_eq!((p.origin, p.x_axis, p.y_axis, p.normal), ([0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]));
+        assert_eq!(p.outline, [[10.0, 0.0], [210.0, 0.0], [210.0, 80.0], [10.0, 80.0]]);
+
+        // Facing the side, 25 mm along: its width runs along Y.
+        let mut h = new_design();
+        h.add_panel_on(Plane::facing_side(25.0), [0.0, 0.0], [120.0, 60.0]).unwrap();
+        let p = h.snapshot().scene.panels[0].clone();
+        assert_eq!((p.origin, p.x_axis, p.normal), ([25.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        assert_eq!(p.size, [120.0, 60.0]);
+    }
+
+    #[test]
+    fn an_upright_panel_is_resized_typed_and_undone_like_a_flat_one() {
+        for plane in [Plane::facing_front(0.0), Plane::facing_side(-30.0)] {
+            let mut h = new_design();
+            let id = h.add_panel_on(plane, [0.0, 0.0], [5.0, 5.0]).unwrap();
+            h.set_panel_rect(id, [0.0, 0.0], [200.0, 80.0], true).unwrap();
+            h.end_stroke();
+            assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel"]);
+
+            // Pull the top edge up, then type a size.
+            let top = h.snapshot().scene.panels[0].edges[2].id;
+            h.move_panel_edge(id, top, [0.0, 95.0], true).unwrap();
+            h.end_stroke();
+            assert_eq!(size(&h, id), [200.0, 95.0]);
+            h.set_panel_size(id, 150.0, 60.0).unwrap();
+            assert_eq!(size(&h, id), [150.0, 60.0]);
+            // It stays on its plane throughout.
+            assert_eq!(h.document().sketches[0].plane, plane);
+            h.undo();
+            h.undo();
+            assert_eq!(size(&h, id), [200.0, 80.0]);
+        }
+    }
+
+    #[test]
+    fn however_a_panel_sits_it_is_cut_the_same() {
+        let cut = |plane: Plane| {
+            let mut h = new_design();
+            h.add_panel_on(plane, [0.0, 0.0], [200.0, 80.0]).unwrap();
+            h.snapshot().flat
+        };
+        let flat = cut(Plane::ground());
+        assert_eq!(flat.sheets[0].parts[0].size, [200.0, 80.0]);
+        assert_eq!(cut(Plane::facing_front(55.0)), flat);
+        assert_eq!(cut(Plane::facing_side(-12.5)), flat);
+    }
+
+    #[test]
+    fn flat_and_upright_panels_share_a_design_and_are_told_apart() {
+        let mut h = new_design();
+        let floor = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let back = h.add_panel_on(Plane::facing_front(120.0), [0.0, 0.0], [200.0, 80.0]).unwrap();
+        h.end_stroke();
+        let side = h.add_panel_on(Plane::facing_side(0.0), [0.0, 0.0], [120.0, 80.0]).unwrap();
+        h.end_stroke();
+        let s = h.snapshot();
+        assert_eq!(s.scene.panels.iter().map(|p| p.id).collect::<Vec<_>>(), [floor, back, side]);
+        assert_eq!(s.scene.panels.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Panel 1", "Panel 2", "Panel 3"]);
+        assert_eq!(s.flat.sheets[0].parts.len(), 3);
+        // Deleting one leaves the others where they were.
+        h.delete_panel(back).unwrap();
+        let after = h.snapshot().scene;
+        assert_eq!(after.panels.len(), 2);
+        assert_eq!(after.panels[1], s.scene.panels[2]);
+        let text = crate::file::to_json(h.document()).unwrap();
+        assert_eq!(&crate::file::from_json(&text).unwrap(), h.document());
+    }
+
+    #[test]
+    fn a_plane_that_is_not_square_is_refused_and_nothing_is_added() {
+        let mut h = new_design();
+        let skewed = Plane { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.6, 0.8, 0.0] };
+        let long = Plane { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], y_axis: [0.0, 0.0, 1.0] };
+        let unreal = Plane { origin: [f64::NAN, 0.0, 0.0], ..Plane::ground() };
+        for plane in [skewed, long, unreal] {
+            let refusal = h.add_panel_on(plane, [0.0, 0.0], [50.0, 30.0]).unwrap_err();
+            assert_eq!(refusal.to_string(), "A panel must lie on a flat plane with square axes");
+        }
+        assert!(h.document().panels.is_empty() && h.document().sketches.is_empty() && !h.can_undo());
+    }
+
+    #[test]
+    fn a_request_names_the_plane_and_the_ground_is_assumed_without_one() {
+        let mut h = new_design();
+        let s = h
+            .request(serde_json::from_str(r#"{"command":"add_panel","args":{"a":[0,0],"b":[200,80],"plane":{"origin":[0,30,0],"x_axis":[1,0,0],"y_axis":[0,0,1]}}}"#).unwrap())
+            .unwrap();
+        assert_eq!(s.scene.panels[0].normal, [0.0, -1.0, 0.0]);
+        assert_eq!(s.scene.panels[0].origin, [0.0, 30.0, 0.0]);
+        h.request(Request::EndStroke).unwrap();
+        let s = h.request(serde_json::from_str(r#"{"command":"add_panel","args":{"a":[0,0],"b":[20,10]}}"#).unwrap()).unwrap();
+        assert_eq!(s.scene.panels[1].normal, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
     fn requests_arrive_as_json_and_answer_with_a_snapshot() {
         let mut h = new_design();
         let mut ask = |json: &str| h.request(serde_json::from_str(json).unwrap());
@@ -849,12 +971,12 @@ mod tests {
         let path = temp("trial.svg");
 
         let mut trial = app_first_run_on("2026-12-01", &seller);
-        let s = trial.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0] }).unwrap();
+        let s = trial.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0], plane: Plane::ground() }).unwrap();
         assert_eq!(s.license, Standing::Trial { days_left: 5 });
         assert!(trial.request(export_to(&path)).is_ok());
 
         let mut ended = app_first_run_on("2026-11-01", &seller);
-        let s = ended.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0] }).unwrap();
+        let s = ended.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0], plane: Plane::ground() }).unwrap();
         assert_eq!(s.license, Standing::TrialEnded);
         assert_eq!(ended.request(export_to(&path)).unwrap_err(), "The trial has ended. Enter a license to export");
         // Everything else still works: edit, undo, save, open.

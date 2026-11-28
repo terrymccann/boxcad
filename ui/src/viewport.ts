@@ -6,7 +6,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
-import type { PanelView, Scene, Vec2 } from "./api";
+import type { PanelView, Plane, Scene, Vec2 } from "./api";
 import { Grid } from "./grid";
 import { onThemeChange, viewColors } from "./theme";
 
@@ -22,6 +22,13 @@ export const HOME_VIEW: ViewAngle = { around: -55, fromTop: 58 };
 const TURN_MS = 280;
 /** A press that moves less than this many pixels is a click, not a drag. */
 const CLICK_SLOP = 5;
+
+/**
+ * A plane is too nearly edge-on to point at when the line of sight meets it at
+ * less than about five degrees: a small move of the pointer would then be a
+ * huge move on the plane.
+ */
+const EDGE_ON = 0.09;
 
 /** One edge of one panel. */
 export interface EdgeRef {
@@ -190,6 +197,11 @@ export class Viewport {
     this.host.style.cursor = tool?.cursor ?? "";
   }
 
+  /** Whether presses in the view are going to this tool. */
+  usingTool(tool: ViewTool): boolean {
+    return this.tool === tool;
+  }
+
   /** Where on the ground the pointer is, in millimeters, or null if it is off the ground. */
   groundPoint(e: PointerEvent): Vec2 | null {
     const ray = this.rayAt(e);
@@ -233,12 +245,27 @@ export class Viewport {
     return best?.ref ?? null;
   }
 
-  /** A ground point in a panel's own x and y. */
-  inPanel(panel: number, ground: Vec2): Vec2 | null {
+  /**
+   * Where on a plane the pointer is, in the plane's own x and y, or null if
+   * the plane is seen too nearly edge-on to point at.
+   */
+  planePoint(e: PointerEvent, plane: Plane): Vec2 | null {
+    const origin = new THREE.Vector3(...plane.origin);
+    const x = new THREE.Vector3(...plane.x_axis);
+    const y = new THREE.Vector3(...plane.y_axis);
+    const normal = x.clone().cross(y);
+    const ray = this.rayAt(e).ray;
+    if (Math.abs(ray.direction.dot(normal)) < EDGE_ON) return null;
+    const hit = ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin), new THREE.Vector3());
+    if (!hit || hit.distanceTo(this.camera.position) >= this.camera.far) return null;
+    const d = hit.sub(origin);
+    return [d.dot(x), d.dot(y)];
+  }
+
+  /** Where on a panel's own plane the pointer is, in the panel's x and y. */
+  pointInPanel(e: PointerEvent, panel: number): Vec2 | null {
     const p = this.shown.panels.find((v) => v.id === panel);
-    if (!p) return null;
-    const d = new THREE.Vector3(ground[0], ground[1], 0).sub(new THREE.Vector3(...p.origin));
-    return [d.dot(new THREE.Vector3(...p.x_axis)), d.dot(new THREE.Vector3(...p.y_axis))];
+    return p ? this.planePoint(e, p) : null;
   }
 
   private rayAt(e: PointerEvent): THREE.Raycaster {
