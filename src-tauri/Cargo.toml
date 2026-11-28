@@ -17,4 +17,11 @@ boxcad-core = { path = "../crates/boxcad-core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
+# Tauri's generated code writes the plugin settings from tauri.conf.json as JSON
+# values, so the app itself must depend on these two.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The updater exists on desktop only.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

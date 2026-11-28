@@ -253,6 +253,8 @@ name = "boxcad"
 version = "0.1.0"
 dependencies = [
  "boxcad-core",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
