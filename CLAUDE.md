@@ -9,12 +9,14 @@ with Three.js for the interface.
 Read these before writing code. If they disagree, the spec wins.
 
 1. Product spec (source of truth): https://claude.ai/artifact/KQDMQZeuCGymTdhZVwjqC7
-2. Build handoff (decisions made, phase 0 steps, design values, how Terry works):
+2. Phase 1 handoff (where phase 0 ended, what is carried over, phase 1 scope,
+   how the code is tested): https://claude.ai/artifact/7BQ2dcYeWp93Y1J2pywnpm
+3. First build handoff (decisions made, design values, LayerCut reading list):
    https://claude.ai/artifact/KhAXHdJwHixDp1oSU8tFK9
-3. Interface mockups: https://claude.ai/artifact/LQPdYriSSbH8e2puHJD9xP
+4. Interface mockups: https://claude.ai/artifact/LQPdYriSSbH8e2puHJD9xP
    Use the four floating-layout artboards. Ignore the one named "Workspace";
    that layout was rejected.
-4. `terrymccann/layercut`, read-only, as reference only.
+5. `terrymccann/layercut`, read-only, as reference only.
 
 ## Layout
 
@@ -57,7 +59,7 @@ ui/                   TypeScript and Three.js interface
 
 ## Working with Terry
 
-- Phase 0 is done one step per branch. After each step, stop and give him
+- Each phase is done one step per branch. After each step, stop and give him
   complete, copy-pasteable instructions for anything he must do, and say what
   he should see when it works. Terse instructions frustrate him.
 - He reviews by looking. Show the interface early; send screenshots or mockups
