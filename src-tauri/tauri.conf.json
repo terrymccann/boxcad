@@ -56,7 +56,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_THE_CONTENTS_OF_boxcad.key.pub",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUxRDBGQTAxOEI3RTQ5M0IKUldRN1NYNkxBZnJRVWZvbVFqdWFDMWVtRldobGtha3VSZjg4N2FnaEx0ZHBRYStCTnBIUkVyZ2UK",
       "endpoints": [
         "https://downloads.boxcad.app/latest.json"
       ],
