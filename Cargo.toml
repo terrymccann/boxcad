@@ -4,7 +4,7 @@ members = ["crates/boxcad-core", "crates/boxcad-cli", "src-tauri"]
 
 # scripts/bump.sh keeps this in step with package.json.
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-beta.1"
 edition = "2024"
 publish = false
 
