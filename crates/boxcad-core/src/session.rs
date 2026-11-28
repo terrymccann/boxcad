@@ -2,12 +2,75 @@
 //! shows, and the changes its controls make. Each change is one labelled edit,
 //! so it can be undone. The shell passes these straight through.
 
-use crate::edit::{Edit, EditError, Item};
+use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::history::History;
-use crate::id::MaterialId;
-use crate::model::{DisplayUnits, Material};
+use crate::id::{EntityId, MaterialId, PanelId, SketchId};
+use crate::model::{
+    DisplayUnits, Document, Grain, Material, Panel, Plane, SheetSize, Sketch, ThicknessSide,
+};
+use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 use crate::scene::{Scene, scene};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// The smallest a panel can be dragged in either direction, in millimeters.
+pub const SMALLEST_DRAGGED: f64 = 1.0;
+
+/// Why the app could not do what was asked. The message is shown to the user.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum SessionError {
+    #[error(transparent)]
+    Edit(#[from] EditError),
+    #[error("Add a material before drawing a panel")]
+    NoMaterial,
+    #[error("That panel no longer exists")]
+    NoSuchPanel,
+    #[error("That edge no longer exists")]
+    NoSuchEdge,
+    #[error("Panel {0} must be greater than zero")]
+    TooSmall(&'static str),
+    #[error("Only rectangular panels can be resized this way for now")]
+    NotRectangular,
+}
+
+/// Something the interface asks of the open design. This is the whole of what
+/// the app can do to a design, in one place, so the shell that carries requests
+/// from the interface has nothing to decide.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "command", content = "args", rename_all = "snake_case")]
+pub enum Request {
+    /// Change nothing; just report how the design looks.
+    Snapshot,
+    Undo,
+    Redo,
+    /// Thickness and kerf in millimeters.
+    SetMaterialNumbers { id: MaterialId, thickness: f64, kerf: f64 },
+    SetDisplayUnits { units: DisplayUnits },
+    /// Start drawing a rectangular panel on the ground between two corners.
+    AddPanel { a: [f64; 2], b: [f64; 2] },
+    SetPanelRect { id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool },
+    SetPanelSize { id: PanelId, width: f64, depth: f64 },
+    MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
+    DeletePanel { id: PanelId },
+    /// A drag has finished: the next one is its own undo step.
+    EndStroke,
+    /// A drag was abandoned: put everything back as it was before it began.
+    CancelStroke,
+}
+
+/// A new, empty design with one material to draw in.
+pub fn new_design() -> History {
+    let mut document = Document::new("Untitled");
+    let birch = Material {
+        id: MaterialId(document.allocate_id()),
+        name: "Birch ply".into(),
+        thickness: 3.0,
+        kerf: 0.15,
+        sheet: SheetSize { width: 600.0, height: 400.0 },
+        grain: Grain::None,
+    };
+    document.apply(Edit::add(Item::Material(birch))).expect("the starting material is valid");
+    History::new(document)
+}
 
 /// Everything the interface needs to draw itself for the open design.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -24,6 +87,40 @@ pub struct Snapshot {
 }
 
 impl History {
+    /// Do what the interface asked and report how the design now looks, or
+    /// say in a sentence why it was refused.
+    pub fn request(&mut self, request: Request) -> Result<Snapshot, String> {
+        let done: Result<(), SessionError> = match request {
+            Request::Snapshot => Ok(()),
+            Request::Undo => {
+                self.undo();
+                Ok(())
+            }
+            Request::Redo => {
+                self.redo();
+                Ok(())
+            }
+            Request::SetMaterialNumbers { id, thickness, kerf } => {
+                self.set_material_numbers(id, thickness, kerf).map_err(Into::into)
+            }
+            Request::SetDisplayUnits { units } => self.set_display_units(units).map_err(Into::into),
+            Request::AddPanel { a, b } => self.add_panel(a, b).map(|_| ()),
+            Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
+            Request::SetPanelSize { id, width, depth } => self.set_panel_size(id, width, depth),
+            Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
+            Request::DeletePanel { id } => self.delete_panel(id),
+            Request::EndStroke => {
+                self.end_stroke();
+                Ok(())
+            }
+            Request::CancelStroke => {
+                self.cancel_stroke();
+                Ok(())
+            }
+        };
+        done.map(|()| self.snapshot()).map_err(|problem| problem.to_string())
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let document = self.document();
         Snapshot {
@@ -40,7 +137,7 @@ impl History {
     /// Set a material's measured thickness and kerf, in millimeters.
     pub fn set_material_numbers(&mut self, id: MaterialId, thickness: f64, kerf: f64) -> Result<(), EditError> {
         let Some(current) = self.document().material(id) else {
-            return Err(EditError::NotFound(crate::edit::ItemId::Material(id)));
+            return Err(EditError::NotFound(ItemId::Material(id)));
         };
         if current.thickness == thickness && current.kerf == kerf {
             return Ok(());
@@ -54,12 +151,130 @@ impl History {
         self.apply(label, Edit::Replace(Item::Material(changed)))
     }
 
+    /// Start drawing a rectangular panel on the ground, with `a` and `b` at
+    /// opposite corners. This begins a drag: resizing the new panel with
+    /// `in_drag` set folds into the same undo step until the drag ends.
+    pub fn add_panel(&mut self, a: [f64; 2], b: [f64; 2]) -> Result<PanelId, SessionError> {
+        let rect = checked(Rect::spanning(a, b))?;
+        let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?.id;
+        let number = 1 + self
+            .document()
+            .panels
+            .iter()
+            .filter_map(|p| p.name.strip_prefix("Panel ")?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+
+        let sketch_id = SketchId(self.allocate_id());
+        let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
+        let outline = Sketch::rectangle(
+            sketch_id,
+            format!("Panel {number} outline"),
+            Plane::ground(),
+            rect.min,
+            rect.width(),
+            rect.depth(),
+            sides,
+        );
+        let panel = Panel {
+            id: PanelId(self.allocate_id()),
+            name: format!("Panel {number}"),
+            sketch: sketch_id,
+            material,
+            thickness_side: ThicknessSide::Positive,
+        };
+        let id = panel.id;
+        self.apply_opening_stroke(
+            "Draw panel",
+            Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(panel))]),
+            ItemId::Sketch(sketch_id),
+        )?;
+        Ok(id)
+    }
+
+    /// Make a rectangular panel span `a` to `b`. With `in_drag` set, this is one
+    /// moment of a drag and the whole drag is a single undo step.
+    pub fn set_panel_rect(&mut self, id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool) -> Result<(), SessionError> {
+        let rect = checked(Rect::spanning(a, b))?;
+        self.reshape(id, "Resize panel", in_drag, |_, _| Ok(rect))
+    }
+
+    /// Set a rectangular panel's width and depth, keeping its lowest corner where it is.
+    pub fn set_panel_size(&mut self, id: PanelId, width: f64, depth: f64) -> Result<(), SessionError> {
+        self.reshape(id, "Resize panel", false, |_, now| {
+            checked(Rect { min: now.min, max: [now.min[0] + width, now.min[1] + depth] })
+        })
+    }
+
+    /// Push or pull one edge of a rectangular panel so that it passes through
+    /// `to`, a point in the panel's own x and y. The edge stops short of the
+    /// opposite edge rather than crossing it.
+    pub fn move_panel_edge(&mut self, id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool) -> Result<(), SessionError> {
+        if !(to[0].is_finite() && to[1].is_finite()) {
+            return Err(SessionError::TooSmall("size"));
+        }
+        self.reshape(id, "Push/pull", in_drag, |sketch, now| {
+            let side = side_of(sketch, edge).ok_or(SessionError::NoSuchEdge)?;
+            let position = match side {
+                Side::MinX | Side::MaxX => to[0],
+                Side::MinY | Side::MaxY => to[1],
+            };
+            Ok(now.with_side_at(side, position, SMALLEST_DRAGGED))
+        })
+    }
+
+    fn reshape(
+        &mut self,
+        id: PanelId,
+        label: &str,
+        in_drag: bool,
+        target: impl FnOnce(&Sketch, Rect) -> Result<Rect, SessionError>,
+    ) -> Result<(), SessionError> {
+        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
+        let sketch = self.document().sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
+        let now = rect_of(sketch).ok_or(SessionError::NotRectangular)?;
+        let wanted = target(sketch, now)?;
+        if wanted == now {
+            return Ok(());
+        }
+        let changed = reshaped(sketch, wanted).ok_or(SessionError::NotRectangular)?;
+        if in_drag {
+            self.apply_stroke(label, Item::Sketch(changed))?;
+        } else {
+            self.apply(label, Edit::Replace(Item::Sketch(changed)))?;
+        }
+        Ok(())
+    }
+
+    /// Remove a panel, and its outline if nothing else uses it.
+    pub fn delete_panel(&mut self, id: PanelId) -> Result<(), SessionError> {
+        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
+        let sketch = panel.sketch;
+        let mut edits = vec![Edit::Remove(ItemId::Panel(id))];
+        if !self.document().panels.iter().any(|p| p.id != id && p.sketch == sketch) {
+            edits.push(Edit::Remove(ItemId::Sketch(sketch)));
+        }
+        Ok(self.apply("Delete panel", Edit::Group(edits))?)
+    }
+
     /// Choose how lengths are shown. The design itself does not change size.
     pub fn set_display_units(&mut self, units: DisplayUnits) -> Result<(), EditError> {
         if self.document().display_units == units {
             return Ok(());
         }
         self.apply("Change units", Edit::SetDisplayUnits(units))
+    }
+}
+
+/// A rectangle a panel may have: real numbers, with some width and some depth.
+fn checked(rect: Rect) -> Result<Rect, SessionError> {
+    let real = rect.min.iter().chain(&rect.max).all(|v| v.is_finite());
+    if !real || rect.width() <= 0.0 {
+        Err(SessionError::TooSmall("width"))
+    } else if rect.depth() <= 0.0 {
+        Err(SessionError::TooSmall("depth"))
+    } else {
+        Ok(rect)
     }
 }
 
@@ -145,5 +360,216 @@ mod tests {
         assert_eq!(s.display_units, DisplayUnits::Inches);
         assert_eq!(s.scene, before);
         assert_eq!(s.undo.as_deref(), Some("Change units"));
+    }
+
+    fn size(h: &History, id: PanelId) -> [f64; 2] {
+        h.snapshot().scene.panels.iter().find(|p| p.id == id).unwrap().size
+    }
+
+    #[test]
+    fn a_new_design_is_empty_with_one_material() {
+        let s = new_design().snapshot();
+        assert_eq!(s.name, "Untitled");
+        assert!(s.scene.panels.is_empty() && !s.modified && s.undo.is_none());
+        assert_eq!(s.materials[0].name, "Birch ply");
+    }
+
+    #[test]
+    fn drawing_a_panel_by_dragging_is_one_undo_step() {
+        let mut h = new_design();
+        let id = h.add_panel([10.0, 10.0], [12.0, 12.0]).unwrap();
+        for corner in [[40.0, 30.0], [90.0, 55.0], [210.0, 130.0]] {
+            h.set_panel_rect(id, [10.0, 10.0], corner, true).unwrap();
+        }
+        h.end_stroke();
+        assert_eq!(size(&h, id), [200.0, 120.0]);
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel"]);
+        h.undo();
+        assert!(h.snapshot().scene.panels.is_empty());
+        h.redo();
+        assert_eq!(size(&h, id), [200.0, 120.0]);
+    }
+
+    #[test]
+    fn a_panel_can_be_dragged_out_in_any_direction() {
+        for b in [[50.0, 30.0], [-50.0, 30.0], [-50.0, -30.0], [50.0, -30.0]] {
+            let mut h = new_design();
+            let id = h.add_panel([0.0, 0.0], b).unwrap();
+            let p = h.snapshot().scene.panels[0].clone();
+            assert_eq!(p.size, [50.0, 30.0]);
+            assert!(crate::outline::signed_area(&p.outline) > 0.0, "{b:?} is not counter-clockwise");
+            assert_eq!(p.id, id);
+        }
+    }
+
+    #[test]
+    fn escaping_a_drag_removes_the_half_drawn_panel() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [5.0, 5.0]).unwrap();
+        h.set_panel_rect(id, [0.0, 0.0], [80.0, 40.0], true).unwrap();
+        assert!(h.cancel_stroke());
+        assert!(h.snapshot().scene.panels.is_empty());
+        assert!(!h.can_undo() && !h.can_redo() && !h.is_modified());
+    }
+
+    #[test]
+    fn panels_are_numbered_as_they_are_drawn() {
+        let mut h = new_design();
+        let first = h.add_panel([0.0, 0.0], [10.0, 10.0]).unwrap();
+        h.add_panel([20.0, 0.0], [30.0, 10.0]).unwrap();
+        h.delete_panel(first).unwrap();
+        h.add_panel([40.0, 0.0], [50.0, 10.0]).unwrap();
+        let names: Vec<String> = h.document().panels.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["Panel 2", "Panel 3"]);
+    }
+
+    #[test]
+    fn typing_a_size_keeps_the_corner_and_the_edge_ids() {
+        let mut h = new_design();
+        let id = h.add_panel([10.0, 20.0], [60.0, 50.0]).unwrap();
+        h.end_stroke();
+        let edges_before: Vec<EntityId> = h.snapshot().scene.panels[0].edges.iter().map(|e| e.id).collect();
+        for (w, d) in [(200.0, 120.0), (0.5, 0.5), (25.4, 1219.2), (3.0, 3.0)] {
+            h.set_panel_size(id, w, d).unwrap();
+            let p = h.snapshot().scene.panels[0].clone();
+            assert!((p.size[0] - w).abs() < 1e-9 && (p.size[1] - d).abs() < 1e-9, "{w} × {d}");
+            assert_eq!(p.outline[0], [10.0, 20.0]);
+            assert_eq!(p.edges.iter().map(|e| e.id).collect::<Vec<_>>(), edges_before);
+        }
+        assert_eq!(h.next_undo(), Some("Resize panel"));
+        // Draw, then four resizes.
+        assert_eq!(h.undo_labels().count(), 5);
+    }
+
+    #[test]
+    fn sizes_that_are_not_positive_numbers_are_refused_plainly() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [50.0, 30.0]).unwrap();
+        h.end_stroke();
+        for (w, d, message) in [
+            (0.0, 30.0, "Panel width must be greater than zero"),
+            (-5.0, 30.0, "Panel width must be greater than zero"),
+            (50.0, 0.0, "Panel depth must be greater than zero"),
+            (f64::NAN, 30.0, "Panel width must be greater than zero"),
+            (50.0, f64::INFINITY, "Panel width must be greater than zero"),
+        ] {
+            assert_eq!(h.set_panel_size(id, w, d).unwrap_err().to_string(), message, "{w} × {d}");
+        }
+        assert_eq!(size(&h, id), [50.0, 30.0]);
+        assert!(matches!(h.add_panel([5.0, 5.0], [5.0, 9.0]), Err(SessionError::TooSmall("width"))));
+        assert!(matches!(h.set_panel_size(PanelId(999), 1.0, 1.0), Err(SessionError::NoSuchPanel)));
+        assert_eq!(h.undo_labels().count(), 1);
+    }
+
+    #[test]
+    fn push_pull_moves_one_edge_and_is_one_undo_step() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let edges = h.snapshot().scene.panels[0].edges.clone();
+        // Edges run bottom, right, top, left.
+        let (bottom, right, top, left) = (edges[0].id, edges[1].id, edges[2].id, edges[3].id);
+
+        for x in [210.0, 230.0, 260.0] {
+            h.move_panel_edge(id, right, [x, 999.0], true).unwrap();
+        }
+        h.end_stroke();
+        assert_eq!(size(&h, id), [260.0, 120.0]);
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Push/pull"]);
+
+        h.move_panel_edge(id, left, [-40.0, 0.0], false).unwrap();
+        h.move_panel_edge(id, top, [0.0, 100.0], false).unwrap();
+        h.move_panel_edge(id, bottom, [0.0, 20.0], false).unwrap();
+        let p = h.snapshot().scene.panels[0].clone();
+        assert_eq!(p.size, [300.0, 80.0]);
+        assert_eq!(p.outline[0], [-40.0, 20.0]);
+
+        for _ in 0..3 {
+            h.undo();
+        }
+        assert_eq!(size(&h, id), [260.0, 120.0]);
+        h.undo();
+        assert_eq!(size(&h, id), [200.0, 120.0]);
+    }
+
+    #[test]
+    fn an_edge_pulled_past_the_far_side_stops_just_short() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let edges = h.snapshot().scene.panels[0].edges.clone();
+        h.move_panel_edge(id, edges[1].id, [-500.0, 0.0], true).unwrap();
+        assert_eq!(size(&h, id), [SMALLEST_DRAGGED, 120.0]);
+        h.move_panel_edge(id, edges[2].id, [0.0, -500.0], true).unwrap();
+        assert_eq!(size(&h, id), [SMALLEST_DRAGGED, SMALLEST_DRAGGED]);
+        assert!(matches!(h.move_panel_edge(id, EntityId(999), [0.0, 0.0], true), Err(SessionError::NoSuchEdge)));
+    }
+
+    #[test]
+    fn an_edge_drag_that_goes_nowhere_is_not_an_edit() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let right = h.snapshot().scene.panels[0].edges[1].id;
+        h.move_panel_edge(id, right, [200.0, 60.0], true).unwrap();
+        h.end_stroke();
+        assert_eq!(h.undo_labels().count(), 1);
+    }
+
+    #[test]
+    fn deleting_a_panel_takes_its_outline_and_comes_back_whole() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let before = h.document().clone();
+        h.delete_panel(id).unwrap();
+        assert!(h.document().panels.is_empty() && h.document().sketches.is_empty());
+        assert_eq!(h.next_undo(), Some("Delete panel"));
+        h.undo();
+        assert_eq!(h.document(), &before);
+        assert!(matches!(h.delete_panel(PanelId(999)), Err(SessionError::NoSuchPanel)));
+    }
+
+    #[test]
+    fn a_design_built_by_dragging_saves_and_reopens() {
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [10.0, 10.0]).unwrap();
+        h.set_panel_rect(id, [0.0, 0.0], [203.2, 127.0], true).unwrap();
+        h.end_stroke();
+        let text = crate::file::to_json(h.document()).unwrap();
+        assert_eq!(&crate::file::from_json(&text).unwrap(), h.document());
+    }
+
+    #[test]
+    fn requests_arrive_as_json_and_answer_with_a_snapshot() {
+        let mut h = new_design();
+        let mut ask = |json: &str| h.request(serde_json::from_str(json).unwrap());
+
+        let s = ask(r#"{"command":"add_panel","args":{"a":[0,0],"b":[20,10]}}"#).unwrap();
+        let (id, edge) = (s.scene.panels[0].id, s.scene.panels[0].edges[1].id);
+        let s = ask(&format!(r#"{{"command":"set_panel_rect","args":{{"id":{id},"a":[0,0],"b":[200,120],"in_drag":true}}}}"#)).unwrap();
+        assert_eq!(s.scene.panels[0].size, [200.0, 120.0]);
+        ask(r#"{"command":"end_stroke"}"#).unwrap();
+        let s = ask(&format!(r#"{{"command":"move_panel_edge","args":{{"id":{id},"edge":{edge},"to":[250,0],"in_drag":false}}}}"#)).unwrap();
+        assert_eq!(s.scene.panels[0].size, [250.0, 120.0]);
+        let s = ask(&format!(r#"{{"command":"set_panel_size","args":{{"id":{id},"width":80,"depth":40}}}}"#)).unwrap();
+        assert_eq!((s.scene.panels[0].size, s.undo.as_deref()), ([80.0, 40.0], Some("Resize panel")));
+        let s = ask(r#"{"command":"set_display_units","args":{"units":"in"}}"#).unwrap();
+        assert_eq!(s.display_units, DisplayUnits::Inches);
+        let material = s.materials[0].id;
+        let s = ask(&format!(r#"{{"command":"set_material_numbers","args":{{"id":{material},"thickness":6,"kerf":0.2}}}}"#)).unwrap();
+        assert_eq!(s.scene.panels[0].thickness, 6.0);
+        let s = ask(r#"{"command":"undo"}"#).unwrap();
+        assert_eq!((s.scene.panels[0].thickness, s.redo.as_deref()), (3.0, Some("Change material")));
+        let s = ask(r#"{"command":"redo"}"#).unwrap();
+        assert_eq!(s.scene.panels[0].thickness, 6.0);
+        let s = ask(&format!(r#"{{"command":"delete_panel","args":{{"id":{id}}}}}"#)).unwrap();
+        assert!(s.scene.panels.is_empty());
+        assert_eq!(ask(r#"{"command":"snapshot"}"#).unwrap(), s);
+        assert_eq!(ask(r#"{"command":"cancel_stroke"}"#).unwrap(), s);
+
+        let refusal = ask(&format!(r#"{{"command":"set_material_numbers","args":{{"id":{material},"thickness":0,"kerf":0.2}}}}"#));
+        assert_eq!(refusal.unwrap_err(), "Material thickness must be greater than zero");
+        assert!(serde_json::from_str::<Request>(r#"{"command":"format_disk"}"#).is_err());
     }
 }

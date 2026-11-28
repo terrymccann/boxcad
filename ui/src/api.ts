@@ -1,8 +1,8 @@
 // Everything the interface asks of the core goes through this file. Each
-// request answers with a fresh snapshot of the open design.
+// request answers with a fresh snapshot of the open design, or is refused with
+// a sentence saying why.
 
 import { invoke } from "@tauri-apps/api/core";
-import { browserPreview } from "./preview";
 
 export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
@@ -25,6 +25,10 @@ export interface PanelView {
   holes: Vec2[][];
   /** Overall width and depth of the outline. */
   size: Vec2;
+  /** Whether it is a plain rectangle, which can be sized by typing and by dragging edges. */
+  rectangular: boolean;
+  /** Its straight edges, in the panel's own x and y. */
+  edges: { id: number; from: Vec2; to: Vec2 }[];
   /** Why the panel cannot be drawn, if it cannot. */
   problem: string | null;
 }
@@ -54,24 +58,47 @@ export interface Snapshot {
   scene: Scene;
 }
 
-export interface Api {
-  snapshot(): Promise<Snapshot>;
-  undo(): Promise<Snapshot>;
-  redo(): Promise<Snapshot>;
-  /** Thickness and kerf in millimeters. Rejects with the reason if refused. */
-  setMaterialNumbers(id: number, thickness: number, kerf: number): Promise<Snapshot>;
-  setDisplayUnits(units: Units): Promise<Snapshot>;
-}
-
-const shell: Api = {
-  snapshot: () => invoke("snapshot"),
-  undo: () => invoke("undo"),
-  redo: () => invoke("redo"),
-  setMaterialNumbers: (id, thickness, kerf) => invoke("set_material_numbers", { id, thickness, kerf }),
-  setDisplayUnits: (units) => invoke("set_display_units", { units }),
-};
-
-/** False when the interface is open in a plain browser, with no core behind it. */
+/** False when the interface is open in a plain browser instead of the app. */
 export const inApp = "__TAURI_INTERNALS__" in window;
 
-export const api: Api = inApp ? shell : browserPreview();
+/**
+ * Where requests go when the interface is open in a browser: a core served by
+ * `boxcad-cli serve`. This is for working on the interface; the app never uses it.
+ */
+const BROWSER_CORE = "http://127.0.0.1:4175/request";
+
+/** Ask the core for something. The names and arguments are the core's `Request`. */
+async function ask(command: string, args?: Record<string, unknown>): Promise<Snapshot> {
+  const call = args ? { command, args } : { command };
+  if (inApp) return invoke<Snapshot>("request", { call });
+  const response = await fetch(BROWSER_CORE, { method: "POST", body: JSON.stringify(call) }).catch(() => {
+    throw "No core to talk to. Open Box CAD itself, or run: cargo run -p boxcad-cli -- serve";
+  });
+  const answer = await response.json();
+  if (!response.ok) throw answer;
+  return answer;
+}
+
+export const api = {
+  snapshot: () => ask("snapshot"),
+  undo: () => ask("undo"),
+  redo: () => ask("redo"),
+  /** Thickness and kerf in millimeters. */
+  setMaterialNumbers: (id: number, thickness: number, kerf: number) =>
+    ask("set_material_numbers", { id, thickness, kerf }),
+  setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
+  /** Start drawing a rectangular panel on the ground between two corners. */
+  addPanel: (a: Vec2, b: Vec2) => ask("add_panel", { a, b }),
+  /** Make a rectangular panel span two corners. `inDrag` marks one moment of a drag. */
+  setPanelRect: (id: number, a: Vec2, b: Vec2, inDrag: boolean) =>
+    ask("set_panel_rect", { id, a, b, in_drag: inDrag }),
+  setPanelSize: (id: number, width: number, depth: number) => ask("set_panel_size", { id, width, depth }),
+  /** Push or pull one edge of a panel to pass through a point in the panel's own x and y. */
+  movePanelEdge: (id: number, edge: number, to: Vec2, inDrag: boolean) =>
+    ask("move_panel_edge", { id, edge, to, in_drag: inDrag }),
+  deletePanel: (id: number) => ask("delete_panel", { id }),
+  /** A drag has finished: the next one is its own undo step. */
+  endStroke: () => ask("end_stroke"),
+  /** A drag was abandoned: put everything back as it was before it began. */
+  cancelStroke: () => ask("cancel_stroke"),
+};

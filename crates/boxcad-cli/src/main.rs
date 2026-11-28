@@ -35,6 +35,12 @@ enum Command {
         #[arg(long, default_value_t = 0.15)]
         kerf: f64,
     },
+    /// Serve a design to the interface running in a web browser, for working on
+    /// the interface without the app. Listens on this computer only.
+    Serve {
+        #[arg(long, default_value_t = 4175)]
+        port: u16,
+    },
     /// Open a project, check it, and list what it holds.
     Info {
         /// The project file to read
@@ -52,6 +58,7 @@ fn main() -> ExitCode {
             sample(&path, width, depth, thickness, kerf)
         }
         Command::Info { path } => info(&path),
+        Command::Serve { port } => serve(port),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -107,6 +114,41 @@ fn info(path: &Path) -> Outcome {
     println!("  parameters: {}", doc.parameters.len());
     for p in &doc.parameters {
         println!("    {} = {}", p.name, p.value);
+    }
+    Ok(())
+}
+
+/// Answer the interface's requests over HTTP, exactly as the app's shell does.
+fn serve(port: u16) -> Outcome {
+    use tiny_http::{Header, Method, Response, Server};
+
+    let server = Server::http(("127.0.0.1", port)).map_err(|e| format!("could not listen on port {port}: {e}"))?;
+    println!("Serving a new design at http://127.0.0.1:{port}/request");
+    let mut design = boxcad_core::session::new_design();
+    let header = |name: &str, value: &str| Header::from_bytes(name, value).expect("a valid header");
+
+    for mut incoming in server.incoming_requests() {
+        let mut body = String::new();
+        let (status, answer) = if *incoming.method() != Method::Post {
+            // A browser asking permission before it posts.
+            (204, String::new())
+        } else if incoming.as_reader().read_to_string(&mut body).is_err() {
+            (400, "\"The request could not be read\"".to_owned())
+        } else {
+            match serde_json::from_str(&body) {
+                Err(problem) => (400, serde_json::to_string(&format!("Not a request: {problem}"))?),
+                Ok(request) => match design.request(request) {
+                    Ok(snapshot) => (200, serde_json::to_string(&snapshot)?),
+                    Err(refusal) => (422, serde_json::to_string(&refusal)?),
+                },
+            }
+        };
+        let response = Response::from_string(answer)
+            .with_status_code(status)
+            .with_header(header("Content-Type", "application/json"))
+            .with_header(header("Access-Control-Allow-Origin", "*"))
+            .with_header(header("Access-Control-Allow-Headers", "Content-Type"));
+        let _ = incoming.respond(response);
     }
     Ok(())
 }
