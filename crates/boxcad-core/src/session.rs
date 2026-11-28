@@ -7,6 +7,7 @@ use crate::export::Format;
 use crate::flat::{Flat, flat};
 use crate::history::History;
 use crate::id::{EntityId, MaterialId, PanelId, SketchId};
+use crate::license::{Date, LicenseStore, Standing};
 use crate::model::{
     DisplayUnits, Document, Grain, Material, Panel, Plane, SheetSize, Sketch, ThicknessSide,
 };
@@ -25,6 +26,8 @@ pub enum SessionError {
     Edit(#[from] EditError),
     #[error("Could not {doing} \"{file}\": {problem}")]
     File { doing: &'static str, file: String, problem: String },
+    #[error("That request is not about a design")]
+    NotADesignRequest,
     #[error("Draw a panel before exporting")]
     NothingToExport,
     #[error("Add a material before drawing a panel")]
@@ -68,10 +71,73 @@ pub enum Request {
     SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
     DeletePanel { id: PanelId },
+    /// Enter a license key.
+    EnterLicense { key: String },
+    /// Forget the license key, for moving it to another computer.
+    RemoveLicense,
     /// A drag has finished: the next one is its own undo step.
     EndStroke,
     /// A drag was abandoned: put everything back as it was before it began.
     CancelStroke,
+}
+
+/// The running app: the open design, and the license or trial it runs under.
+/// The shell holds one of these and passes every request to it.
+pub struct App {
+    design: History,
+    license: LicenseStore,
+    today: fn() -> Date,
+    released: Date,
+}
+
+/// Everything the interface shows: the open design, and where the app stands
+/// on its license.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AppSnapshot {
+    #[serde(flatten)]
+    pub design: Snapshot,
+    pub license: Standing,
+}
+
+impl App {
+    /// Start the app as a user runs it: an empty design, and the license
+    /// record from the app's data folder.
+    pub fn start() -> Self {
+        let folder = crate::license::data_folder();
+        let license = LicenseStore::open(folder.as_deref(), crate::license::PUBLIC_KEYS, Date::today());
+        App::with(license, Date::today, crate::license::release_date())
+    }
+
+    /// Start with a given license record, clock and release date.
+    pub fn with(license: LicenseStore, today: fn() -> Date, released: Date) -> Self {
+        App { design: new_design(), license, today, released }
+    }
+
+    pub fn snapshot(&self) -> AppSnapshot {
+        AppSnapshot { design: self.design.snapshot(), license: self.standing() }
+    }
+
+    fn standing(&self) -> Standing {
+        self.license.standing((self.today)(), self.released)
+    }
+
+    /// Do what the interface asked and report how things now stand, or say in
+    /// a sentence why it was refused.
+    pub fn request(&mut self, request: Request) -> Result<AppSnapshot, String> {
+        match request {
+            Request::EnterLicense { key } => {
+                self.license.enter(&key).map_err(|problem| problem.to_string())?;
+            }
+            Request::RemoveLicense => self.license.remove(),
+            Request::Export { .. } if !self.standing().may_export() => {
+                return Err("The trial has ended. Enter a license to export".to_owned());
+            }
+            design_request => {
+                self.design.request(design_request)?;
+            }
+        }
+        Ok(self.snapshot())
+    }
 }
 
 /// A new, empty design with one material to draw in.
@@ -150,6 +216,8 @@ impl History {
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
+            // These belong to the app, not to a design; `App::request` answers them.
+            Request::EnterLicense { .. } | Request::RemoveLicense => Err(SessionError::NotADesignRequest),
             Request::EndStroke => {
                 self.end_stroke();
                 Ok(())
@@ -760,5 +828,79 @@ mod tests {
         assert_eq!(h.undo_labels().count(), 2, "setting the same size is not an edit");
         h.undo();
         assert!(h.snapshot().flat.sheets[0].parts[0].oversized);
+    }
+
+    fn clock() -> Date {
+        "2026-12-10".parse().unwrap()
+    }
+
+    fn app_first_run_on(first_run: &str, seller: &crate::license::testing::Seller) -> App {
+        let license = LicenseStore::open(None, &[&seller.public_key()], first_run.parse().unwrap());
+        App::with(license, clock, "2026-11-28".parse().unwrap())
+    }
+
+    fn export_to(path: &std::path::Path) -> Request {
+        Request::Export { path: path.to_owned(), format: Format::Svg }
+    }
+
+    #[test]
+    fn the_app_exports_during_the_trial_and_locks_only_export_after_it() {
+        let seller = crate::license::testing::Seller::new();
+        let path = temp("trial.svg");
+
+        let mut trial = app_first_run_on("2026-12-01", &seller);
+        let s = trial.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0] }).unwrap();
+        assert_eq!(s.license, Standing::Trial { days_left: 5 });
+        assert!(trial.request(export_to(&path)).is_ok());
+
+        let mut ended = app_first_run_on("2026-11-01", &seller);
+        let s = ended.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0] }).unwrap();
+        assert_eq!(s.license, Standing::TrialEnded);
+        assert_eq!(ended.request(export_to(&path)).unwrap_err(), "The trial has ended. Enter a license to export");
+        // Everything else still works: edit, undo, save, open.
+        ended.request(Request::EndStroke).unwrap();
+        ended.request(Request::Undo).unwrap();
+        ended.request(Request::Redo).unwrap();
+        let project = temp("after-trial.boxcad");
+        assert!(ended.request(Request::Save { path: project.clone() }).is_ok());
+        assert_eq!(ended.request(Request::Open { path: project.clone() }).unwrap().design.scene.panels.len(), 1);
+
+        // A license unlocks export at once, and removing it locks it again.
+        let key = seller.sell(&["boxcad"], "2027-11-28");
+        let s = ended.request(Request::EnterLicense { key }).unwrap();
+        assert!(matches!(s.license, Standing::Licensed { .. }));
+        assert_eq!(s.design.scene.panels.len(), 1, "entering a license leaves the design alone");
+        assert!(ended.request(export_to(&path)).is_ok());
+        assert_eq!(ended.request(Request::RemoveLicense).unwrap().license, Standing::TrialEnded);
+        assert!(ended.request(export_to(&path)).is_err());
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&project).unwrap();
+    }
+
+    #[test]
+    fn a_bad_license_key_is_refused_in_plain_words() {
+        let seller = crate::license::testing::Seller::new();
+        let mut app = app_first_run_on("2026-12-01", &seller);
+        let enter = |key: &str| serde_json::from_str::<Request>(&format!(r#"{{"command":"enter_license","args":{{"key":"{key}"}}}}"#)).unwrap();
+        assert_eq!(app.request(enter("hello")).unwrap_err(), "That is not a Box CAD license key");
+        let forged = crate::license::testing::Seller::new().sell(&["boxcad"], "2099-01-01");
+        assert_eq!(app.request(enter(&forged)).unwrap_err(), "That license key is not valid. Check that all of it was copied");
+        assert_eq!(app.snapshot().license, Standing::Trial { days_left: 5 });
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_design_and_the_license_side_by_side() {
+        let seller = crate::license::testing::Seller::new();
+        let app = app_first_run_on("2026-12-01", &seller);
+        let json = serde_json::to_value(app.snapshot()).unwrap();
+        assert_eq!(json["name"], "Untitled");
+        assert_eq!(json["license"], serde_json::json!({ "state": "trial", "days_left": 5 }));
+        let mut licensed = app_first_run_on("2026-12-01", &seller);
+        let s = licensed.request(Request::EnterLicense { key: seller.sell(&["boxcad"], "2027-11-28") }).unwrap();
+        assert_eq!(
+            serde_json::to_value(s).unwrap()["license"],
+            serde_json::json!({ "state": "licensed", "name": "Ada Maker", "updates_until": "2027-11-28" })
+        );
     }
 }

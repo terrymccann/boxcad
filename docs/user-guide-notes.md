@@ -30,3 +30,17 @@ no kerf offset in LightBurn cut a panel to its exact drawn size.
 
 A panel or a sheet has a thickness, a width and a length. Height is only used
 for an assembled box.
+
+## Trial and license
+
+Box CAD runs as a trial for 14 days from its first launch, with everything
+working. After that it still opens and saves designs but does not export until a
+license is entered, under the project menu's License item.
+
+A license is a key pasted from the purchase email. It is checked on the
+computer itself, with no internet connection. It never expires: it unlocks every
+version released on or before its update date, for good. A version released
+after that date asks for a renewal; earlier versions keep working.
+
+Removing a license from a computer is in the same card, for moving it to
+another machine.

@@ -3,6 +3,7 @@ import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { askAboutChanges, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
 import { FlatCard } from "./flat-card";
+import { LicenseCard, standingInBrief } from "./license-card";
 import { MaterialCard } from "./material-card";
 import { PanelCard } from "./panel-card";
 import { Pills } from "./pills";
@@ -30,10 +31,14 @@ function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   viewport.select(selected);
   pills.update(snapshot, selected);
   materialCard.update(snapshot);
-  if (selected !== null) materialCard.setOpen(false);
+  if (selected !== null) {
+    materialCard.setOpen(false);
+    licenseCard.setOpen(false);
+  }
   panelCard.update(snapshot, selected, { focus: focusPanel });
   pills.setMaterialOpen(materialCard.open);
   flatCard.update(snapshot);
+  licenseCard.update(snapshot.license);
   const problems = snapshot.scene.panels.filter((p) => p.problem).map((p) => `${p.name}: ${p.problem}`);
   notify(problems.length ? problems.join(" ") : null);
 }
@@ -155,6 +160,11 @@ const files = {
     if (path) show(await api.save(path));
   },
   exportAs: async (format: "svg" | "lbrn2") => {
+    // Past the trial, exporting leads to the license card, not to a dead end.
+    if (current && !mayExport(current)) {
+      openLicense();
+      return;
+    }
     const path = current && (await chooseFileToExport(current.name, format));
     if (!path || !current) return;
     show(await api.export(path, format));
@@ -162,6 +172,18 @@ const files = {
     confirmDone(sheets > 1 ? `Exported ${sheets} files, one per sheet` : "Exported, ready to cut");
   },
 };
+
+function mayExport(snapshot: Snapshot): boolean {
+  const license = snapshot.license;
+  return license.state === "licensed" || (license.state !== "trial_ended" && license.days_left > 0);
+}
+
+/** Show the license card. Settings cards share one place, so the others are put away. */
+function openLicense() {
+  select(null);
+  materialCard.setOpen(false);
+  licenseCard.setOpen(true);
+}
 
 /** Run a file action, telling the user if it fails. */
 const file = (action: () => Promise<void>) => () => void action().catch(notify);
@@ -180,6 +202,8 @@ const pills = new Pills(workspace, {
   open: file(files.open),
   save: file(files.save),
   saveAs: file(files.saveAs),
+  openLicense,
+  licenseInBrief: () => (current ? standingInBrief(current.license) : ""),
   toggleFlatParts: () => flatCard.setOpen(!flatCard.open),
   exportAs: (format) => file(() => files.exportAs(format))(),
   undo: () => void change(api.undo()),
@@ -187,7 +211,10 @@ const pills = new Pills(workspace, {
   toggleMaterial: () => {
     const open = !materialCard.open;
     // One settings card at a time: opening the material puts the panel away.
-    if (open) select(null);
+    if (open) {
+      select(null);
+      licenseCard.setOpen(false);
+    }
     materialCard.setOpen(open);
     pills.setMaterialOpen(materialCard.open);
   },
@@ -199,6 +226,14 @@ const materialCard = new MaterialCard(workspace, {
   setSheet: (id, width, length) => change(api.setMaterialSheet(id, width, length)),
   setUnits: (units) => change(api.setDisplayUnits(units)),
   closed: () => pills.setMaterialOpen(false),
+});
+const licenseCard = new LicenseCard(workspace, {
+  enter: async (key) => {
+    await change(api.enterLicense(key));
+    confirmDone("License activated. Thank you");
+  },
+  remove: () => change(api.removeLicense()),
+  closed: () => {},
 });
 const panelCard = new PanelCard(workspace, {
   setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
@@ -235,5 +270,9 @@ window.addEventListener("keydown", (e) => {
 
 api
   .snapshot()
-  .then((snapshot) => show(snapshot, { frame: true }))
+  .then((snapshot) => {
+    show(snapshot, { frame: true });
+    // Say so at the start if export is locked, so it is not a surprise later.
+    if (!mayExport(snapshot)) openLicense();
+  })
   .catch((error) => notify(error));

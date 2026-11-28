@@ -3,8 +3,8 @@
 
 export interface MenuItem {
   label: string;
-  /** Shown dimmed at the right, such as a keyboard shortcut. */
-  detail?: string;
+  /** Shown dimmed at the right, such as a keyboard shortcut. A function is asked each time the menu opens. */
+  detail?: string | (() => string);
   run(): void;
 }
 
@@ -20,7 +20,9 @@ export function attachMenu(host: HTMLElement, button: HTMLButtonElement, placeme
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
 
+  const refreshers: (() => void)[] = [];
   const setOpen = (open: boolean) => {
+    if (open) refreshers.forEach((refresh) => refresh());
     menu.hidden = !open;
     button.setAttribute("aria-expanded", String(open));
     if (open) (menu.firstElementChild as HTMLElement).focus();
@@ -36,7 +38,9 @@ export function attachMenu(host: HTMLElement, button: HTMLButtonElement, placeme
     if (entry.detail) {
       const detail = document.createElement("span");
       detail.className = "menu-detail";
-      detail.textContent = entry.detail;
+      const text = entry.detail;
+      if (typeof text === "function") refreshers.push(() => (detail.textContent = text()));
+      else detail.textContent = text;
       item.appendChild(detail);
     }
     item.addEventListener("click", () => {

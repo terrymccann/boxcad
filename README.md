@@ -44,9 +44,23 @@ npm run dev                         # in another, then open http://localhost:517
 
 A project is a `.boxcad` file: versioned JSON that describes the design.
 
+## Licenses
+
+The app checks license keys offline against a public key built into
+`crates/boxcad-core/src/license.rs`. The matching private key is Terry's alone
+and never belongs in this repository.
+
+```
+cargo run -p boxcad-cli -- license new-key ~/boxcad-keys     # once: creates the private key file, prints the public key
+cargo run -p boxcad-cli -- license issue --key ~/boxcad-keys/boxcad-license-private.key \
+    --name "Ada Maker" --email ada@example.com --updates-until 2027-11-28
+cargo run -p boxcad-cli -- license check BOXCAD1-...
+```
+
 ## Version
 
 `package.json` holds the version. Change it with `scripts/bump.sh 0.2.0`, which
-also updates the Cargo workspace.
+also updates the Cargo workspace and stamps today as the release date that
+licenses are checked against.
 
 The rules for working in this repository are in `CLAUDE.md`.

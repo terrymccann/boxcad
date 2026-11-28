@@ -2,7 +2,8 @@
 # Set the app version everywhere it is written down.
 #   scripts/bump.sh 0.2.0
 # package.json holds the version. The Tauri config reads it from there, and this
-# script copies it to the Cargo workspace, which every crate inherits.
+# script copies it to the Cargo workspace, which every crate inherits. It also
+# stamps today's date as the release date. Run it on the day of the release.
 set -euo pipefail
 
 version="${1:-}"
@@ -15,6 +16,9 @@ cd "$(dirname "$0")/.."
 
 # package.json and package-lock.json
 npm version "$version" --no-git-tag-version --allow-same-version >/dev/null
+
+# The day this version is released, which licenses are checked against
+date -u +%F > crates/boxcad-core/RELEASE_DATE
 
 # The single version line under [workspace.package] in Cargo.toml
 perl -0pi -e "s/(\[workspace\.package\]\nversion = \")[^\"]*\"/\${1}$version\"/" Cargo.toml

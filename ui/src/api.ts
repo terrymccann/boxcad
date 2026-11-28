@@ -67,6 +67,13 @@ export interface FlatSheet {
   parts: FlatPart[];
 }
 
+/** Where the app stands: licensed, in its trial, or past it. Dates are YYYY-MM-DD. */
+export type LicenseStanding =
+  | { state: "licensed"; name: string; updates_until: string }
+  | { state: "trial"; days_left: number }
+  | { state: "trial_ended" }
+  | { state: "needs_renewal"; name: string; updates_until: string; released: string; days_left: number };
+
 /** Everything the interface shows for the open design. */
 export interface Snapshot {
   /** The project file's name without its extension, or "Untitled". */
@@ -82,6 +89,7 @@ export interface Snapshot {
   scene: Scene;
   /** The parts as they will be cut, with anything to know before cutting. */
   flat: { sheets: FlatSheet[]; warnings: string[] };
+  license: LicenseStanding;
 }
 
 /** False when the interface is open in a plain browser instead of the app. */
@@ -134,6 +142,9 @@ export const api = {
   movePanelEdge: (id: number, edge: number, to: Vec2, inDrag: boolean) =>
     ask("move_panel_edge", { id, edge, to, in_drag: inDrag }),
   deletePanel: (id: number) => ask("delete_panel", { id }),
+  enterLicense: (key: string) => ask("enter_license", { key }),
+  /** Forget the license key, for moving it to another computer. */
+  removeLicense: () => ask("remove_license"),
   /** A drag has finished: the next one is its own undo step. */
   endStroke: () => ask("end_stroke"),
   /** A drag was abandoned: put everything back as it was before it began. */
