@@ -9,10 +9,13 @@
 //! - Space is right-handed with Z up. The ground is the XY plane.
 
 pub mod edit;
+pub mod export;
 pub mod file;
+pub mod flat;
 pub mod history;
 pub mod id;
 pub mod model;
+pub mod offset;
 pub mod outline;
 pub mod rect;
 pub mod sample;

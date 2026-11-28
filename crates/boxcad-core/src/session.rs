@@ -3,6 +3,8 @@
 //! so it can be undone. The shell passes these straight through.
 
 use crate::edit::{Edit, EditError, Item, ItemId};
+use crate::export::Format;
+use crate::flat::{Flat, flat};
 use crate::history::History;
 use crate::id::{EntityId, MaterialId, PanelId, SketchId};
 use crate::model::{
@@ -23,6 +25,8 @@ pub enum SessionError {
     Edit(#[from] EditError),
     #[error("Could not {doing} \"{file}\": {problem}")]
     File { doing: &'static str, file: String, problem: String },
+    #[error("Draw a panel before exporting")]
+    NothingToExport,
     #[error("Add a material before drawing a panel")]
     NoMaterial,
     #[error("That panel no longer exists")]
@@ -49,6 +53,8 @@ pub enum Request {
     Open { path: PathBuf },
     /// Write the design to a project file, which becomes its file.
     Save { path: PathBuf },
+    /// Write the flat parts as files a laser can cut, one per sheet.
+    Export { path: PathBuf, format: Format },
     Undo,
     Redo,
     /// Thickness and kerf in millimeters.
@@ -97,6 +103,8 @@ pub struct Snapshot {
     pub display_units: DisplayUnits,
     pub materials: Vec<Material>,
     pub scene: Scene,
+    /// The parts as they will be cut, laid out on sheets.
+    pub flat: Flat,
 }
 
 impl History {
@@ -117,6 +125,9 @@ impl History {
                 Err(problem) => Err(file_error("open", &path, problem)),
             },
             Request::Save { path } => self.save_to(&path).map_err(|problem| file_error("save", &path, problem)),
+            Request::Export { path, format } => crate::export::write(&flat(self.document()), &path, format)
+                .map(|_| ())
+                .map_err(|problem| export_error(&path, problem)),
             Request::Undo => {
                 self.undo();
                 Ok(())
@@ -158,6 +169,7 @@ impl History {
             display_units: document.display_units,
             materials: document.materials.clone(),
             scene: scene(document),
+            flat: flat(document),
         }
     }
 
@@ -302,6 +314,14 @@ fn file_error(doing: &'static str, path: &std::path::Path, problem: crate::file:
         other => other.to_string(),
     };
     SessionError::File { doing, file, problem }
+}
+
+fn export_error(path: &std::path::Path, problem: crate::export::ExportError) -> SessionError {
+    use crate::export::ExportError;
+    match problem {
+        ExportError::NothingToCut => SessionError::NothingToExport,
+        ExportError::Io(e) => file_error("export", path, crate::file::FileError::Io(e)),
+    }
 }
 
 /// A rectangle a panel may have: real numbers, with some width and some depth.
@@ -678,5 +698,27 @@ mod tests {
         assert_eq!(refusal, "Could not save \"box.boxcad\": the file or folder was not found");
 
         assert_eq!(h.snapshot(), before);
+    }
+
+    #[test]
+    fn exporting_writes_a_file_and_changes_nothing_in_the_design() {
+        let mut h = new_design();
+        let path = temp("lid.svg");
+        let request = |format: &str| {
+            let path = serde_json::to_string(&path).unwrap();
+            serde_json::from_str::<Request>(&format!(r#"{{"command":"export","args":{{"path":{path},"format":"{format}"}}}}"#)).unwrap()
+        };
+        assert_eq!(h.request(request("svg")).unwrap_err(), "Draw a panel before exporting");
+
+        h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let before = h.snapshot();
+        assert_eq!(before.flat.sheets[0].parts[0].size, [200.0, 120.0]);
+        assert_eq!(h.request(request("svg")).unwrap(), before);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("<svg"));
+        h.request(request("lbrn2")).unwrap();
+        assert!(std::fs::read_to_string(path.with_extension("lbrn2")).unwrap().contains("<LightBurnProject"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(path.with_extension("lbrn2")).unwrap();
     }
 }

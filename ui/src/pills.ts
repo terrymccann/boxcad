@@ -3,6 +3,7 @@
 
 import type { Snapshot } from "./api";
 import { icon, LOGO, type IconName } from "./icons";
+import { attachMenu } from "./menu";
 import { formatSize } from "./units";
 
 export interface PillActions {
@@ -10,6 +11,8 @@ export interface PillActions {
   open(): void;
   save(): void;
   saveAs(): void;
+  toggleFlatParts(): void;
+  exportAs(format: "svg" | "lbrn2"): void;
   undo(): void;
   redo(): void;
   toggleMaterial(): void;
@@ -19,9 +22,10 @@ export class Pills {
   private name = document.createElement("span");
   private state = document.createElement("span");
   private project = document.createElement("button");
-  private menu = document.createElement("div");
   private undo: HTMLButtonElement;
   private redo: HTMLButtonElement;
+  private flatParts: HTMLButtonElement;
+  private exportButton = document.createElement("button");
   private readout = document.createElement("div");
   private material = document.createElement("button");
   private sizes = document.createElement("span");
@@ -31,57 +35,19 @@ export class Pills {
     const project = this.project;
     project.type = "button";
     project.className = "pill project-pill";
-    project.setAttribute("aria-haspopup", "menu");
-    project.setAttribute("aria-expanded", "false");
     this.name.className = "project-name";
     this.state.className = "project-state";
     project.innerHTML = LOGO + icon("chevron", 16);
     project.lastElementChild!.before(this.name, this.state);
-    project.addEventListener("click", () => this.setMenuOpen(this.menu.hidden));
 
     const command = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
-    this.menu.className = "menu surface";
-    this.menu.setAttribute("role", "menu");
-    this.menu.hidden = true;
-    const items: [string, string, () => void][] = [
-      ["New", `${command}N`, actions.newDesign],
-      ["Open…", `${command}O`, actions.open],
-      ["Save", `${command}S`, actions.save],
-      ["Save as…", `⇧${command}S`, actions.saveAs],
-    ];
-    for (const [label, keys, run] of items) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.setAttribute("role", "menuitem");
-      const name = document.createElement("span");
-      name.textContent = label;
-      const shortcut = document.createElement("span");
-      shortcut.className = "menu-keys";
-      shortcut.textContent = keys;
-      item.append(name, shortcut);
-      item.addEventListener("click", () => {
-        this.setMenuOpen(false);
-        run();
-      });
-      this.menu.appendChild(item);
-    }
-    // A press anywhere else, or Escape, puts the menu away.
-    window.addEventListener(
-      "pointerdown",
-      (e) => {
-        if (!this.menu.hidden && !this.menu.contains(e.target as Node) && !project.contains(e.target as Node)) {
-          this.setMenuOpen(false);
-        }
-      },
-      true,
-    );
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !this.menu.hidden) {
-        this.setMenuOpen(false);
-        project.focus();
-        e.stopImmediatePropagation();
-      }
-    }, true);
+    host.appendChild(project);
+    attachMenu(host, project, "file-menu", [
+      { label: "New", detail: `${command}N`, run: actions.newDesign },
+      { label: "Open…", detail: `${command}O`, run: actions.open },
+      { label: "Save", detail: `${command}S`, run: actions.save },
+      { label: "Save as…", detail: `⇧${command}S`, run: actions.saveAs },
+    ]);
 
     const bar = document.createElement("div");
     bar.className = "pill action-pill";
@@ -89,21 +55,27 @@ export class Pills {
     bar.setAttribute("aria-label", "Actions");
     this.undo = action("Undo", "undo", actions.undo);
     this.redo = action("Redo", "redo", actions.redo);
-    const exportButton = document.createElement("button");
+    this.flatParts = action("Flat parts", "flatParts", actions.toggleFlatParts);
+    this.flatParts.setAttribute("aria-pressed", "false");
+    const exportButton = this.exportButton;
     exportButton.type = "button";
     exportButton.className = "export";
     exportButton.innerHTML = `${icon("export", 18)}Export`;
-    exportButton.disabled = true;
     bar.append(
       this.undo,
       this.redo,
       // These open cards that are not built yet.
       action("Parts", "parts"),
       action("Parameters", "parameters"),
-      action("Flat parts", "flatParts"),
+      this.flatParts,
       action("Search commands", "search"),
       exportButton,
     );
+    host.appendChild(bar);
+    attachMenu(host, exportButton, "export-menu", [
+      { label: "SVG", detail: ".svg", run: () => actions.exportAs("svg") },
+      { label: "LightBurn project", detail: ".lbrn2", run: () => actions.exportAs("lbrn2") },
+    ]);
 
     this.readout.className = "pill readout-pill";
     this.material.type = "button";
@@ -112,7 +84,7 @@ export class Pills {
     this.material.addEventListener("click", actions.toggleMaterial);
     this.readout.append(this.sizes, this.material);
 
-    host.append(project, this.menu, bar, this.readout);
+    host.appendChild(this.readout);
   }
 
   update(snapshot: Snapshot, selected: number | null) {
@@ -123,6 +95,8 @@ export class Pills {
       : snapshot.modified ? "Not saved" : "New";
     this.project.setAttribute("aria-label", `Project: ${snapshot.name}, ${this.state.textContent}. Open the file menu`);
 
+    // There is something to export once there is something to cut.
+    this.exportButton.disabled = !snapshot.flat.sheets.length;
     this.undo.disabled = !snapshot.undo;
     this.undo.setAttribute("aria-label", snapshot.undo ? `Undo: ${snapshot.undo}` : "Undo");
     this.redo.disabled = !snapshot.redo;
@@ -148,10 +122,9 @@ export class Pills {
     this.readout.hidden = !material && !snapshot.scene.panels.length;
   }
 
-  private setMenuOpen(open: boolean) {
-    this.menu.hidden = !open;
-    this.project.setAttribute("aria-expanded", String(open));
-    if (open) (this.menu.firstElementChild as HTMLElement).focus();
+  /** Show whether the flat parts card is open. */
+  setFlatPartsOpen(open: boolean) {
+    this.flatParts.setAttribute("aria-pressed", String(open));
   }
 
   /** Show whether the material card is open. */
