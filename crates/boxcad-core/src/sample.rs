@@ -16,7 +16,7 @@ pub fn one_panel(width: f64, depth: f64, thickness: f64, kerf: f64) -> Result<Hi
         name: "Birch ply".into(),
         thickness,
         kerf,
-        sheet: SheetSize { width: 600.0, height: 400.0 },
+        sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
     };
     let material_id = material.id;

@@ -194,7 +194,7 @@ mod tests {
             name: "Birch ply".into(),
             thickness: 3.0,
             kerf: 0.15,
-            sheet: SheetSize { width: 600.0, height: 400.0 },
+            sheet: SheetSize { width: 600.0, length: 400.0 },
             grain: Grain::None,
         }
     }

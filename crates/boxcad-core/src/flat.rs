@@ -27,7 +27,7 @@ pub struct FlatSheet {
     /// The kerf the cut paths have been adjusted for.
     pub kerf: f64,
     pub width: f64,
-    pub height: f64,
+    pub length: f64,
     pub parts: Vec<FlatPart>,
 }
 
@@ -89,13 +89,13 @@ pub fn flat(document: &Document) -> Flat {
             });
         }
 
-        let (width, height) = (material.sheet.width, material.sheet.height);
+        let (width, length) = (material.sheet.width, material.sheet.length);
         let sheet = |parts| FlatSheet {
             material: material.name.clone(),
             thickness: material.thickness,
             kerf: material.kerf,
             width,
-            height,
+            length,
             parts,
         };
 
@@ -106,12 +106,12 @@ pub fn flat(document: &Document) -> Flat {
         let (mut x, mut y, mut row_height) = (SPACING, SPACING, 0.0_f64);
         for part in parts {
             let [w, h] = part.extent;
-            if w + 2.0 * SPACING > width || h + 2.0 * SPACING > height {
+            if w + 2.0 * SPACING > width || h + 2.0 * SPACING > length {
                 // Too big for the sheet. It is never cut down to fit: it gets a
                 // sheet to itself and a warning, and the choice stays the user's.
                 warnings.push(format!(
                     "{} is larger than the {} × {} mm sheet of {}",
-                    part.name, width, height, material.name
+                    part.name, width, length, material.name
                 ));
                 too_big.push(sheet(vec![place(part, [SPACING, SPACING], true)]));
                 continue;
@@ -121,7 +121,7 @@ pub fn flat(document: &Document) -> Flat {
                 y += row_height + SPACING;
                 row_height = 0.0;
             }
-            if y + h + SPACING > height {
+            if y + h + SPACING > length {
                 sheets.push(sheet(std::mem::take(&mut placed)));
                 (x, y, row_height) = (SPACING, SPACING, 0.0);
             }
@@ -191,7 +191,7 @@ mod tests {
             let boxes: Vec<_> = sheet.parts.iter().map(bounds).collect();
             for (i, (lo, hi)) in boxes.iter().enumerate() {
                 assert!(lo[0] >= SPACING - 1e-9 && lo[1] >= SPACING - 1e-9);
-                assert!(hi[0] <= sheet.width - SPACING + 1e-9 && hi[1] <= sheet.height - SPACING + 1e-9);
+                assert!(hi[0] <= sheet.width - SPACING + 1e-9 && hi[1] <= sheet.length - SPACING + 1e-9);
                 for (other_lo, other_hi) in &boxes[i + 1..] {
                     let apart_x = other_lo[0] - hi[0] >= SPACING - 1e-9 || lo[0] - other_hi[0] >= SPACING - 1e-9;
                     let apart_y = other_lo[1] - hi[1] >= SPACING - 1e-9 || lo[1] - other_hi[1] >= SPACING - 1e-9;

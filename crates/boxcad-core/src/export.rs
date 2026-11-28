@@ -80,7 +80,7 @@ pub fn write(flat: &Flat, path: &Path, format: Format) -> Result<Vec<PathBuf>, E
 /// An SVG of one sheet. One user unit is one millimeter. SVG's y runs down the
 /// page, so the sheet is flipped to keep it the way up it is shown in the app.
 pub fn svg(sheet: &FlatSheet) -> String {
-    let (w, h) = (number(sheet.width), number(sheet.height));
+    let (w, h) = (number(sheet.width), number(sheet.length));
     let mut s = String::new();
     let _ = writeln!(s, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(
@@ -95,7 +95,7 @@ pub fn svg(sheet: &FlatSheet) -> String {
         for path in &part.cuts {
             let mut d = String::new();
             for (i, p) in path.iter().enumerate() {
-                let _ = write!(d, "{}{} {} ", if i == 0 { "M" } else { "L" }, number(p[0]), number(sheet.height - p[1]));
+                let _ = write!(d, "{}{} {} ", if i == 0 { "M" } else { "L" }, number(p[0]), number(sheet.length - p[1]));
             }
             let _ = writeln!(s, r#"      <path d="{d}Z"/>"#);
         }

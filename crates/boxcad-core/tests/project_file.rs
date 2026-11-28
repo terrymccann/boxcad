@@ -12,6 +12,8 @@ use serde_json::Value;
 /// A file saved by version 1 of the layout. Never edit it: it stands for
 /// projects on users' disks.
 const V1_FIXTURE: &str = include_str!("fixtures/one-panel-v1.boxcad");
+/// The same design saved by version 2.
+const V2_FIXTURE: &str = include_str!("fixtures/one-panel-v2.boxcad");
 
 /// A document that uses every kind of thing the model has, with numbers that
 /// are awkward to write as decimals.
@@ -24,7 +26,7 @@ fn busy_document() -> Document {
         name: "Birch ply".into(),
         thickness: 2.8,
         kerf: 0.1 + 0.2,
-        sheet: SheetSize { width: 600.0, height: 400.0 },
+        sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::AlongWidth,
     };
     let acrylic = Material {
@@ -32,7 +34,7 @@ fn busy_document() -> Document {
         name: "Acrylic \"clear\" 3 mm".into(),
         thickness: 1.0 / 3.0 * 9.0,
         kerf: 1e-7,
-        sheet: SheetSize { width: 304.8, height: 25.4 * 12.0 },
+        sheet: SheetSize { width: 304.8, length: 25.4 * 12.0 },
         grain: Grain::None,
     };
 
@@ -131,24 +133,38 @@ fn a_version_1_file_still_opens() {
 }
 
 #[test]
-fn the_file_layout_has_not_drifted_from_version_1() {
-    // If this fails, the layout changed: raise file::VERSION, add a migration
-    // step, and add a new fixture. Do not edit the old one.
+fn a_version_1_file_is_brought_up_to_date() {
+    // Version 1 called a sheet's length its height.
+    assert!(V1_FIXTURE.contains("\"height\": 400.0"));
     let doc = file::from_json(V1_FIXTURE).unwrap();
+    assert_eq!(doc.materials[0].sheet, SheetSize { width: 600.0, length: 400.0 });
+    let with_grain = V1_FIXTURE.replacen("\"grain\": \"none\"", "\"grain\": \"along_height\"", 1);
+    assert_eq!(file::from_json(&with_grain).unwrap().materials[0].grain, Grain::AlongLength);
+    // Saved again, it is a current file with the same design.
+    assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
+}
+
+#[test]
+fn the_file_layout_has_not_drifted_from_version_2() {
+    // If this fails, the layout changed: raise file::VERSION, add a migration
+    // step, and add a new fixture. Do not edit the old ones.
+    let doc = file::from_json(V2_FIXTURE).unwrap();
     let mut written: Value = serde_json::from_str(&file::to_json(&doc).unwrap()).unwrap();
-    let mut fixture: Value = serde_json::from_str(V1_FIXTURE).unwrap();
+    let mut fixture: Value = serde_json::from_str(V2_FIXTURE).unwrap();
     for file in [&mut written, &mut fixture] {
         file.as_object_mut().unwrap().remove("app_version");
     }
     assert_eq!(written, fixture);
-    assert_eq!(file::VERSION, 1);
+    assert_eq!(file::VERSION, 2);
+    // Both fixtures hold the same design.
+    assert_eq!(doc, file::from_json(V1_FIXTURE).unwrap());
 }
 
 #[test]
 fn a_file_from_a_newer_app_is_refused_with_a_clear_message() {
-    let newer = V1_FIXTURE.replacen("\"version\": 1", "\"version\": 2", 1);
+    let newer = V2_FIXTURE.replacen("\"version\": 2", "\"version\": 3", 1);
     let problem = file::from_json(&newer).unwrap_err();
-    assert!(matches!(problem, FileError::NewerVersion { found: 2, supported: 1 }));
+    assert!(matches!(problem, FileError::NewerVersion { found: 3, supported: 2 }));
     assert!(problem.to_string().contains("Update Box CAD"));
 }
 

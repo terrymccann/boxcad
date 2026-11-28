@@ -9,8 +9,8 @@ import { formatLength, parseLength } from "./units";
 export interface MaterialActions {
   /** Thickness and kerf in millimeters. Rejects with the reason if refused. */
   setNumbers(id: number, thickness: number, kerf: number): Promise<void>;
-  /** Sheet width and height in millimeters. */
-  setSheet(id: number, width: number, height: number): Promise<void>;
+  /** Sheet width and length in millimeters. */
+  setSheet(id: number, width: number, length: number): Promise<void>;
   setUnits(units: Units): Promise<void>;
   closed(): void;
 }
@@ -21,7 +21,7 @@ export class MaterialCard {
   private thickness = numberField("Thickness");
   private kerf = numberField("Kerf");
   private sheetWidth = numberField("Sheet width");
-  private sheetHeight = numberField("Sheet height");
+  private sheetLength = numberField("Sheet length");
   private unitButtons = new Map<Units, HTMLButtonElement>();
   private material: Material | null = null;
   private units: Units = "mm";
@@ -46,7 +46,7 @@ export class MaterialCard {
     for (const field of [this.thickness, this.kerf]) {
       onCommit(field.input, () => this.commit(), () => this.fill());
     }
-    for (const field of [this.sheetWidth, this.sheetHeight]) {
+    for (const field of [this.sheetWidth, this.sheetLength]) {
       onCommit(field.input, () => this.commitSheet(), () => this.fill());
     }
     this.frame.body.append(
@@ -54,7 +54,7 @@ export class MaterialCard {
       this.thickness.row,
       this.kerf.row,
       this.sheetWidth.row,
-      this.sheetHeight.row,
+      this.sheetLength.row,
       unitsRow,
     );
   }
@@ -84,8 +84,8 @@ export class MaterialCard {
     this.thickness.input.value = formatLength(material.thickness, this.units, false);
     this.kerf.input.value = formatLength(material.kerf, this.units, false);
     this.sheetWidth.input.value = formatLength(material.sheet.width, this.units, false);
-    this.sheetHeight.input.value = formatLength(material.sheet.height, this.units, false);
-    for (const field of [this.thickness, this.kerf, this.sheetWidth, this.sheetHeight]) {
+    this.sheetLength.input.value = formatLength(material.sheet.length, this.units, false);
+    for (const field of [this.thickness, this.kerf, this.sheetWidth, this.sheetLength]) {
       field.unit.textContent = this.units;
     }
     for (const [units, button] of this.unitButtons) {
@@ -112,11 +112,11 @@ export class MaterialCard {
     const material = this.material;
     if (!material) return;
     const width = parseLength(this.sheetWidth.input.value, this.units);
-    const height = parseLength(this.sheetHeight.input.value, this.units);
-    if (width === null || height === null) {
-      this.frame.fail(`${width === null ? "Sheet width" : "Sheet height"} must be a number`);
+    const length = parseLength(this.sheetLength.input.value, this.units);
+    if (width === null || length === null) {
+      this.frame.fail(`${width === null ? "Sheet width" : "Sheet length"} must be a number`);
       return;
     }
-    void this.frame.run(() => this.actions.setSheet(material.id, width, height));
+    void this.frame.run(() => this.actions.setSheet(material.id, width, length));
   }
 }

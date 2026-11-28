@@ -94,7 +94,7 @@ fn info(path: &Path) -> Outcome {
     for m in &doc.materials {
         println!(
             "    {}: {} mm thick, kerf {} mm, sheet {} × {} mm",
-            m.name, m.thickness, m.kerf, m.sheet.width, m.sheet.height
+            m.name, m.thickness, m.kerf, m.sheet.width, m.sheet.length
         );
     }
     println!("  sketches: {}", doc.sketches.len());

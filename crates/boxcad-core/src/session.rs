@@ -60,7 +60,7 @@ pub enum Request {
     /// Thickness and kerf in millimeters.
     SetMaterialNumbers { id: MaterialId, thickness: f64, kerf: f64 },
     /// The size of the sheets a material comes in, in millimeters.
-    SetMaterialSheet { id: MaterialId, width: f64, height: f64 },
+    SetMaterialSheet { id: MaterialId, width: f64, length: f64 },
     SetDisplayUnits { units: DisplayUnits },
     /// Start drawing a rectangular panel on the ground between two corners.
     AddPanel { a: [f64; 2], b: [f64; 2] },
@@ -82,7 +82,7 @@ pub fn new_design() -> History {
         name: "Birch ply".into(),
         thickness: 3.0,
         kerf: 0.15,
-        sheet: SheetSize { width: 600.0, height: 400.0 },
+        sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
     };
     document.apply(Edit::add(Item::Material(birch))).expect("the starting material is valid");
@@ -141,8 +141,8 @@ impl History {
             Request::SetMaterialNumbers { id, thickness, kerf } => {
                 self.set_material_numbers(id, thickness, kerf).map_err(Into::into)
             }
-            Request::SetMaterialSheet { id, width, height } => {
-                self.set_material_sheet(id, width, height).map_err(Into::into)
+            Request::SetMaterialSheet { id, width, length } => {
+                self.set_material_sheet(id, width, length).map_err(Into::into)
             }
             Request::SetDisplayUnits { units } => self.set_display_units(units).map_err(Into::into),
             Request::AddPanel { a, b } => self.add_panel(a, b).map(|_| ()),
@@ -303,14 +303,14 @@ impl History {
 
     /// Set the size of the sheets a material comes in, in millimeters. The flat
     /// parts are laid out again to suit.
-    pub fn set_material_sheet(&mut self, id: MaterialId, width: f64, height: f64) -> Result<(), EditError> {
+    pub fn set_material_sheet(&mut self, id: MaterialId, width: f64, length: f64) -> Result<(), EditError> {
         let Some(current) = self.document().material(id) else {
             return Err(EditError::NotFound(ItemId::Material(id)));
         };
-        if current.sheet.width == width && current.sheet.height == height {
+        if current.sheet.width == width && current.sheet.length == length {
             return Ok(());
         }
-        let changed = Material { sheet: SheetSize { width, height }, ..current.clone() };
+        let changed = Material { sheet: SheetSize { width, length }, ..current.clone() };
         self.apply("Change sheet size", Edit::Replace(Item::Material(changed)))
     }
 
@@ -748,14 +748,14 @@ mod tests {
         h.end_stroke();
         assert!(h.snapshot().flat.sheets[0].parts[0].oversized);
 
-        let request = format!(r#"{{"command":"set_material_sheet","args":{{"id":{material},"width":1200,"height":600}}}}"#);
+        let request = format!(r#"{{"command":"set_material_sheet","args":{{"id":{material},"width":1200,"length":600}}}}"#);
         let s = h.request(serde_json::from_str(&request).unwrap()).unwrap();
-        assert_eq!((s.flat.sheets[0].width, s.flat.sheets[0].height), (1200.0, 600.0));
+        assert_eq!((s.flat.sheets[0].width, s.flat.sheets[0].length), (1200.0, 600.0));
         assert!(!s.flat.sheets[0].parts[0].oversized && s.flat.warnings.is_empty());
         assert_eq!(s.undo.as_deref(), Some("Change sheet size"));
 
         assert_eq!(h.set_material_sheet(material, 0.0, 600.0).unwrap_err().to_string(), "Sheet width must be greater than zero");
-        assert_eq!(h.set_material_sheet(material, 1200.0, -1.0).unwrap_err().to_string(), "Sheet height must be greater than zero");
+        assert_eq!(h.set_material_sheet(material, 1200.0, -1.0).unwrap_err().to_string(), "Sheet length must be greater than zero");
         h.set_material_sheet(material, 1200.0, 600.0).unwrap();
         assert_eq!(h.undo_labels().count(), 2, "setting the same size is not an edit");
         h.undo();
