@@ -16,7 +16,7 @@ export interface PanelActions {
 export class PanelCard {
   private frame: CardFrame;
   private width = numberField("Width");
-  private depth = numberField("Depth");
+  private depth = numberField("Length");
   private material = staticField("Material");
   private thickness = staticField("Thickness");
   private panel: PanelView | null = null;
@@ -71,7 +71,7 @@ export class PanelCard {
     const width = parseLength(this.width.input.value, this.units);
     const depth = parseLength(this.depth.input.value, this.units);
     if (width === null || depth === null) {
-      this.frame.fail(`${width === null ? "Width" : "Depth"} must be a number`);
+      this.frame.fail(`${width === null ? "Width" : "Length"} must be a number`);
       return;
     }
     void this.frame.run(() => this.actions.setSize(panel.id, width, depth));

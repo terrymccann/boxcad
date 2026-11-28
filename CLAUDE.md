@@ -41,6 +41,10 @@ ui/                   TypeScript and Three.js interface
   Box CAD's own version. Third-party libraries LayerCut uses may be used
   directly.
 - **Units.** Millimeters internally, everywhere. Inches are a display setting.
+- **Names for sizes.** A flat piece, whether a panel or a sheet of material, has
+  a thickness, a width and a length, however it sits in space. Height is only
+  for an assembled box: box width, box length, box height. Use these words in
+  everything the user reads.
 - **Touch-ready.** No feature may depend on right-click or hover, and controls
   are at least 44 px.
 - **No secrets in the session.** Claude never types, reads or stores passwords,

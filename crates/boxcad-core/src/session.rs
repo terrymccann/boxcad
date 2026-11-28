@@ -348,7 +348,7 @@ fn checked(rect: Rect) -> Result<Rect, SessionError> {
     if !real || rect.width() <= 0.0 {
         Err(SessionError::TooSmall("width"))
     } else if rect.depth() <= 0.0 {
-        Err(SessionError::TooSmall("depth"))
+        Err(SessionError::TooSmall("length"))
     } else {
         Ok(rect)
     }
@@ -525,7 +525,7 @@ mod tests {
         for (w, d, message) in [
             (0.0, 30.0, "Panel width must be greater than zero"),
             (-5.0, 30.0, "Panel width must be greater than zero"),
-            (50.0, 0.0, "Panel depth must be greater than zero"),
+            (50.0, 0.0, "Panel length must be greater than zero"),
             (f64::NAN, 30.0, "Panel width must be greater than zero"),
             (50.0, f64::INFINITY, "Panel width must be greater than zero"),
         ] {
