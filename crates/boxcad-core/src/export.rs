@@ -157,7 +157,7 @@ fn describe(sheet: &FlatSheet) -> String {
         n => format!("{n} parts"),
     };
     format!(
-        "Box CAD: {parts} in {} mm {}, cut paths adjusted for a {} mm kerf.",
+        "Box CAD: {parts} in {} mm {}. Cut paths are already adjusted for a {} mm kerf: leave kerf offset off in your laser software, or it is applied twice.",
         number(sheet.thickness),
         sheet.material,
         number(sheet.kerf)
@@ -248,7 +248,7 @@ mod tests {
         assert!(text.contains(r#"width="600mm" height="400mm" viewBox="0 0 600 400""#));
         assert!(text.contains(r##"fill="none" stroke="#ff0000" stroke-width="0.1""##));
         assert!(text.contains("<title>Panel 1</title>"));
-        assert!(text.contains("adjusted for a 0.15 mm kerf"));
+        assert!(text.contains("already adjusted for a 0.15 mm kerf: leave kerf offset off"));
         assert_eq!(text.matches("<path").count(), 1);
         // The sheet's bottom-left is the SVG's bottom-left: the part sits near y = 400.
         let lowest = svg_points(&text).iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
@@ -268,6 +268,7 @@ mod tests {
         // Notes come after every shape, or LightBurn stops reading shapes.
         assert!(text.find("<Notes").unwrap() > text.rfind("</Shape>").unwrap());
         assert!(text.contains("Set the Cut layer's speed and power"));
+        assert!(text.contains("leave kerf offset off in your laser software"));
         // y is up from the sheet's bottom-left corner.
         let lowest = lbrn2_points(&text).iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
         assert!((lowest - crate::flat::SPACING).abs() < 1e-3);
