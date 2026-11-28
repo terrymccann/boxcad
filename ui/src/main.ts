@@ -1,5 +1,7 @@
 import "@fontsource-variable/inter";
-import { api, type Snapshot } from "./api";
+import { api, inApp, type Snapshot } from "./api";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { chooseFileToOpen, chooseFileToSave, mayDiscard } from "./files";
 import { MaterialCard } from "./material-card";
 import { PanelCard } from "./panel-card";
 import { Pills } from "./pills";
@@ -101,9 +103,56 @@ const toolbar = new Toolbar(workspace, useTool);
 // With no tool in use, a click selects the panel under it, or nothing.
 viewport.onClick = (panel) => select(panel);
 
+// ---- Files -------------------------------------------------------------------
+
+/** Whether the open design may be put away: it has no unsaved changes, or the user agrees to lose them. */
+async function mayLeave(): Promise<boolean> {
+  return !current?.modified || mayDiscard(current.name);
+}
+
+/** Put the open design away for another one, starting clean. */
+async function replaceDesign(request: () => Promise<Snapshot>) {
+  useTool(null);
+  selected = null;
+  show(await request(), { frame: true });
+}
+
+const files = {
+  newDesign: async () => {
+    if (await mayLeave()) await replaceDesign(api.newDesign);
+  },
+  open: async () => {
+    if (!(await mayLeave())) return;
+    const path = await chooseFileToOpen();
+    if (path) await replaceDesign(() => api.open(path));
+  },
+  save: async () => {
+    if (current?.file) show(await api.save(current.file));
+    else await files.saveAs();
+  },
+  saveAs: async () => {
+    const path = current && (await chooseFileToSave(current.name));
+    if (path) show(await api.save(path));
+  },
+};
+
+/** Run a file action, telling the user if it fails. */
+const file = (action: () => Promise<void>) => () => void action().catch(notify);
+
+// Closing the window with unsaved changes asks first.
+if (inApp) {
+  void getCurrentWindow().onCloseRequested(async (event) => {
+    if (!(await mayLeave())) event.preventDefault();
+  });
+}
+
 // ---- Pills and cards ---------------------------------------------------------
 
 const pills = new Pills(workspace, {
+  newDesign: file(files.newDesign),
+  open: file(files.open),
+  save: file(files.save),
+  saveAs: file(files.saveAs),
   undo: () => void change(api.undo()),
   redo: () => void change(api.redo()),
   toggleMaterial: () => {
@@ -131,7 +180,12 @@ const panelCard = new PanelCard(workspace, {
 
 window.addEventListener("keydown", (e) => {
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+  const command = e.metaKey || e.ctrlKey;
+  const fileAction = command && { n: files.newDesign, o: files.open, s: e.shiftKey ? files.saveAs : files.save }[e.key.toLowerCase()];
+  if (fileAction) {
+    e.preventDefault();
+    file(fileAction)();
+  } else if (command && e.key.toLowerCase() === "z") {
     // While typing, undo belongs to the text.
     if (typing) return;
     e.preventDefault();

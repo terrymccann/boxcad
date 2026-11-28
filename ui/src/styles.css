@@ -305,8 +305,60 @@ input {
   left: 12px;
   gap: 8px;
   height: 44px;
-  padding: 0 14px 0 10px;
+  padding: 0 8px 0 10px;
+  border: 0;
   border-radius: 22px;
+}
+
+.project-pill > svg:last-child {
+  color: var(--label);
+  transform: rotate(180deg);
+  transition: transform 0.15s;
+}
+
+.project-pill:active,
+.project-pill[aria-expanded="true"] {
+  background: var(--active-bg);
+}
+
+.project-pill[aria-expanded="true"] > svg:last-child {
+  transform: none;
+}
+
+/* The file menu that drops from the project pill. */
+.menu {
+  position: absolute;
+  top: 62px;
+  left: 12px;
+  z-index: 6;
+  min-width: 200px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+}
+
+.menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+}
+
+.menu button:active,
+.menu button:focus-visible {
+  background: var(--active-bg);
+  color: var(--active-text);
+  outline: none;
+}
+
+.menu-keys {
+  color: var(--text-secondary);
 }
 
 .project-name {

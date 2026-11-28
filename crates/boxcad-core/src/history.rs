@@ -3,6 +3,7 @@
 
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::model::Document;
+use std::path::{Path, PathBuf};
 
 /// One entry in the undo or redo list.
 #[derive(Debug, Clone)]
@@ -28,6 +29,8 @@ pub struct History {
     saved_state: Option<u64>,
     /// Set while the newest undo step is a drag still in progress on this item.
     stroke: Option<ItemId>,
+    /// The project file this design was opened from or last saved to.
+    file: Option<PathBuf>,
 }
 
 impl History {
@@ -42,6 +45,7 @@ impl History {
             next_state: 1,
             saved_state: Some(0),
             stroke: None,
+            file: None,
         }
     }
 
@@ -171,6 +175,28 @@ impl History {
     /// Record that the document as it is now has been written to its file.
     pub fn mark_saved(&mut self) {
         self.saved_state = Some(self.state);
+    }
+
+    /// The project file this design lives in, if it has ever been saved.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Open a design from a project file. Its history starts empty.
+    pub fn open(path: &Path) -> Result<Self, crate::file::FileError> {
+        let mut history = History::new(crate::file::load(path)?);
+        history.file = Some(path.to_owned());
+        Ok(history)
+    }
+
+    /// Write the design to a project file, which becomes its file from now on.
+    /// The undo history is kept, so a save can still be undone past.
+    pub fn save_to(&mut self, path: &Path) -> Result<(), crate::file::FileError> {
+        crate::file::save(path, &self.document)?;
+        self.file = Some(path.to_owned());
+        self.stroke = None;
+        self.mark_saved();
+        Ok(())
     }
 
     /// Whether the document differs from what was last saved. Undoing back to

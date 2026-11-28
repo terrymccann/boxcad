@@ -20,6 +20,7 @@ fn request(state: State<'_, Open>, call: Request) -> Result<Snapshot, String> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(session::new_design()))
         .invoke_handler(tauri::generate_handler![request])
         .run(tauri::generate_context!())

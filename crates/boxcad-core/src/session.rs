@@ -11,6 +11,7 @@ use crate::model::{
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 use crate::scene::{Scene, scene};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// The smallest a panel can be dragged in either direction, in millimeters.
 pub const SMALLEST_DRAGGED: f64 = 1.0;
@@ -20,6 +21,8 @@ pub const SMALLEST_DRAGGED: f64 = 1.0;
 pub enum SessionError {
     #[error(transparent)]
     Edit(#[from] EditError),
+    #[error("Could not {doing} \"{file}\": {problem}")]
+    File { doing: &'static str, file: String, problem: String },
     #[error("Add a material before drawing a panel")]
     NoMaterial,
     #[error("That panel no longer exists")]
@@ -40,6 +43,12 @@ pub enum SessionError {
 pub enum Request {
     /// Change nothing; just report how the design looks.
     Snapshot,
+    /// Put the open design away and start an empty one.
+    New,
+    /// Put the open design away and open a project file.
+    Open { path: PathBuf },
+    /// Write the design to a project file, which becomes its file.
+    Save { path: PathBuf },
     Undo,
     Redo,
     /// Thickness and kerf in millimeters.
@@ -75,7 +84,11 @@ pub fn new_design() -> History {
 /// Everything the interface needs to draw itself for the open design.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
+    /// The project file's name without its extension, or the design's own name
+    /// if it has never been saved.
     pub name: String,
+    /// The project file's full path, if the design has one.
+    pub file: Option<String>,
     /// Whether the design differs from what was last saved.
     pub modified: bool,
     /// What Undo and Redo would act on, if anything.
@@ -92,6 +105,18 @@ impl History {
     pub fn request(&mut self, request: Request) -> Result<Snapshot, String> {
         let done: Result<(), SessionError> = match request {
             Request::Snapshot => Ok(()),
+            Request::New => {
+                *self = new_design();
+                Ok(())
+            }
+            Request::Open { path } => match History::open(&path) {
+                Ok(opened) => {
+                    *self = opened;
+                    Ok(())
+                }
+                Err(problem) => Err(file_error("open", &path, problem)),
+            },
+            Request::Save { path } => self.save_to(&path).map_err(|problem| file_error("save", &path, problem)),
             Request::Undo => {
                 self.undo();
                 Ok(())
@@ -123,8 +148,10 @@ impl History {
 
     pub fn snapshot(&self) -> Snapshot {
         let document = self.document();
+        let file_name = self.file().and_then(|f| f.file_stem()).map(|n| n.to_string_lossy().into_owned());
         Snapshot {
-            name: document.name.clone(),
+            name: file_name.unwrap_or_else(|| document.name.clone()),
+            file: self.file().map(|f| f.to_string_lossy().into_owned()),
             modified: self.is_modified(),
             undo: self.next_undo().map(str::to_owned),
             redo: self.next_redo().map(str::to_owned),
@@ -264,6 +291,17 @@ impl History {
         }
         self.apply("Change units", Edit::SetDisplayUnits(units))
     }
+}
+
+fn file_error(doing: &'static str, path: &std::path::Path, problem: crate::file::FileError) -> SessionError {
+    let file = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    use std::io::ErrorKind;
+    let problem = match &problem {
+        crate::file::FileError::Io(e) if e.kind() == ErrorKind::NotFound => "the file or folder was not found".to_owned(),
+        crate::file::FileError::Io(e) if e.kind() == ErrorKind::PermissionDenied => "permission was denied".to_owned(),
+        other => other.to_string(),
+    };
+    SessionError::File { doing, file, problem }
 }
 
 /// A rectangle a panel may have: real numbers, with some width and some depth.
@@ -571,5 +609,74 @@ mod tests {
         let refusal = ask(&format!(r#"{{"command":"set_material_numbers","args":{{"id":{material},"thickness":0,"kerf":0.2}}}}"#));
         assert_eq!(refusal.unwrap_err(), "Material thickness must be greater than zero");
         assert!(serde_json::from_str::<Request>(r#"{"command":"format_disk"}"#).is_err());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("boxcad-session-tests-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(name)
+    }
+
+    #[test]
+    fn a_design_is_saved_reopened_and_started_afresh() {
+        let path = temp("Keepsake box.boxcad");
+        let request = |command: &str| {
+            let path = serde_json::to_string(&path).unwrap();
+            serde_json::from_str::<Request>(&format!(r#"{{"command":"{command}","args":{{"path":{path}}}}}"#)).unwrap()
+        };
+
+        let mut h = new_design();
+        let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let s = h.snapshot();
+        assert_eq!((s.name.as_str(), s.file, s.modified), ("Untitled", None, true));
+
+        let s = h.request(request("save")).unwrap();
+        assert_eq!(s.name, "Keepsake box");
+        assert_eq!(s.file.as_deref(), path.to_str());
+        assert!(!s.modified);
+        assert_eq!(s.undo.as_deref(), Some("Draw panel"), "saving keeps the undo history");
+
+        // Edit, then undo back to what was saved.
+        h.set_panel_size(id, 50.0, 50.0).unwrap();
+        assert!(h.snapshot().modified);
+        h.undo();
+        assert!(!h.snapshot().modified);
+
+        // A different session opens the same file and finds the same design.
+        let mut other = new_design();
+        let s = other.request(request("open")).unwrap();
+        assert_eq!((s.name.as_str(), s.modified, s.undo), ("Keepsake box", false, None));
+        assert_eq!(s.scene, h.snapshot().scene);
+        assert_eq!(other.document(), h.document());
+
+        let s = other.request(Request::New).unwrap();
+        assert_eq!((s.name.as_str(), s.file, s.modified), ("Untitled", None, false));
+        assert!(s.scene.panels.is_empty());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_leaves_the_open_design_alone() {
+        let mut h = new_design();
+        h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
+        h.end_stroke();
+        let before = h.snapshot();
+
+        let missing = temp("missing.boxcad");
+        let refusal = h.request(Request::Open { path: missing }).unwrap_err();
+        assert_eq!(refusal, "Could not open \"missing.boxcad\": the file or folder was not found");
+
+        let wrong = temp("notes.boxcad");
+        std::fs::write(&wrong, "{\"shopping\": [\"plywood\"]}").unwrap();
+        let refusal = h.request(Request::Open { path: wrong.clone() }).unwrap_err();
+        assert!(refusal.ends_with("this is not a Box CAD project file"), "{refusal}");
+        std::fs::remove_file(&wrong).unwrap();
+
+        let nowhere = temp("no-such-folder").join("box.boxcad");
+        let refusal = h.request(Request::Save { path: nowhere }).unwrap_err();
+        assert_eq!(refusal, "Could not save \"box.boxcad\": the file or folder was not found");
+
+        assert_eq!(h.snapshot(), before);
     }
 }

@@ -48,7 +48,10 @@ export interface Material {
 
 /** Everything the interface shows for the open design. */
 export interface Snapshot {
+  /** The project file's name without its extension, or "Untitled". */
   name: string;
+  /** The project file's full path, if the design has ever been saved. */
+  file: string | null;
   modified: boolean;
   /** What Undo and Redo would act on, if anything. */
   undo: string | null;
@@ -81,6 +84,12 @@ async function ask(command: string, args?: Record<string, unknown>): Promise<Sna
 
 export const api = {
   snapshot: () => ask("snapshot"),
+  /** Put the open design away and start an empty one. */
+  newDesign: () => ask("new"),
+  /** Put the open design away and open a project file. */
+  open: (path: string) => ask("open", { path }),
+  /** Write the design to a project file, which becomes its file. */
+  save: (path: string) => ask("save", { path }),
   undo: () => ask("undo"),
   redo: () => ask("redo"),
   /** Thickness and kerf in millimeters. */
