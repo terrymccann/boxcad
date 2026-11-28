@@ -2,6 +2,7 @@
 //! shows, and the changes its controls make. Each change is one labelled edit,
 //! so it can be undone. The shell passes these straight through.
 
+use crate::boxes::{BoxError, BoxShape, FloorFit};
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::export::Format;
 use crate::flat::{Flat, flat};
@@ -42,6 +43,10 @@ pub enum SessionError {
     NotRectangular,
     #[error("A panel must lie on a flat plane with square axes")]
     BadPlane,
+    #[error(transparent)]
+    Box(#[from] BoxError),
+    #[error("That box no longer exists")]
+    NoSuchBox,
 }
 
 /// Something the interface asks of the open design. This is the whole of what
@@ -74,6 +79,31 @@ pub enum Request {
         b: [f64; 2],
         #[serde(default = "Plane::ground")]
         plane: Plane,
+    },
+    /// Start drawing an open box: a floor and four walls. `a` and `b` are
+    /// opposite corners of its outside on the ground, and `height` is the
+    /// box height.
+    AddBox {
+        a: [f64; 2],
+        b: [f64; 2],
+        height: f64,
+        #[serde(default)]
+        floor: FloorFit,
+        #[serde(default)]
+        raised: f64,
+    },
+    /// Reshape a box while it is being drawn. `panels` are its floor and its
+    /// front, back, left and right walls, in that order.
+    SetBox {
+        panels: [PanelId; 5],
+        a: [f64; 2],
+        b: [f64; 2],
+        height: f64,
+        #[serde(default)]
+        floor: FloorFit,
+        #[serde(default)]
+        raised: f64,
+        in_drag: bool,
     },
     SetPanelRect { id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool },
     SetPanelSize { id: PanelId, width: f64, length: f64 },
@@ -220,6 +250,12 @@ impl History {
             }
             Request::SetDisplayUnits { units } => self.set_display_units(units).map_err(Into::into),
             Request::AddPanel { a, b, plane } => self.add_panel_on(plane, a, b).map(|_| ()),
+            Request::AddBox { a, b, height, floor, raised } => {
+                self.add_box(BoxShape { a, b, height, floor, raised }).map(|_| ())
+            }
+            Request::SetBox { panels, a, b, height, floor, raised, in_drag } => {
+                self.set_box(panels, BoxShape { a, b, height, floor, raised }, in_drag)
+            }
             Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
@@ -320,6 +356,91 @@ impl History {
             ItemId::Sketch(sketch_id),
         )?;
         Ok(id)
+    }
+
+    /// Start drawing an open box of the first material: a floor and four
+    /// walls as five ordinary panels, butt-jointed. Returns them in the order
+    /// floor, front wall, back wall, left wall, right wall. This begins a drag:
+    /// [`History::set_box`] with `in_drag` set folds into the same undo step.
+    pub fn add_box(&mut self, shape: BoxShape) -> Result<[PanelId; 5], SessionError> {
+        let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?;
+        let (material, thickness) = (material.id, material.thickness);
+        let parts = crate::boxes::parts(&shape, thickness)?;
+        // The first box's panels are plainly named; later boxes are numbered.
+        let number = 1 + self
+            .document()
+            .panels
+            .iter()
+            .filter_map(|p| match p.name.strip_prefix("Floor")? {
+                "" => Some(1),
+                rest => rest.trim_start().parse::<u32>().ok(),
+            })
+            .max()
+            .unwrap_or(0);
+
+        let mut edits = Vec::with_capacity(10);
+        let mut ids = [PanelId(0); 5];
+        let mut key = None;
+        for (i, part) in parts.iter().enumerate() {
+            let name = if number == 1 { part.name.to_owned() } else { format!("{} {number}", part.name) };
+            let sketch_id = SketchId(self.allocate_id());
+            let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
+            let outline = Sketch::rectangle(
+                sketch_id,
+                format!("{name} outline"),
+                part.plane,
+                part.rect.min,
+                part.rect.width(),
+                part.rect.length(),
+                sides,
+            );
+            let panel = Panel {
+                id: PanelId(self.allocate_id()),
+                name,
+                sketch: sketch_id,
+                material,
+                thickness_side: part.side,
+            };
+            ids[i] = panel.id;
+            key.get_or_insert(ItemId::Sketch(sketch_id));
+            edits.push(Edit::add(Item::Sketch(outline)));
+            edits.push(Edit::add(Item::Panel(panel)));
+        }
+        self.apply_opening_stroke("Draw box", Edit::Group(edits), key.expect("a box has a floor"))?;
+        Ok(ids)
+    }
+
+    /// Give a box a new outside shape. `panels` are its five panels as
+    /// [`History::add_box`] returned them. Each keeps its id and its edges'
+    /// ids. With `in_drag` set this is one moment of a drag.
+    pub fn set_box(&mut self, panels: [PanelId; 5], shape: BoxShape, in_drag: bool) -> Result<(), SessionError> {
+        let document = self.document();
+        let mut sketches = Vec::with_capacity(5);
+        for id in panels {
+            let panel = document.panel(id).ok_or(SessionError::NoSuchBox)?;
+            sketches.push((panel, document.sketch(panel.sketch).ok_or(SessionError::NoSuchBox)?));
+        }
+        let thickness = document.material(sketches[0].0.material).ok_or(SessionError::NoMaterial)?.thickness;
+        let parts = crate::boxes::parts(&shape, thickness)?;
+        let key = ItemId::Sketch(sketches[0].1.id);
+
+        let mut edits = Vec::new();
+        for ((_, sketch), part) in sketches.iter().zip(&parts) {
+            let mut changed = reshaped(sketch, part.rect).ok_or(SessionError::NotRectangular)?;
+            changed.plane = part.plane;
+            if &changed != *sketch {
+                edits.push(Edit::Replace(Item::Sketch(changed)));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        if in_drag {
+            self.apply_stroke_edit("Resize box", key, Edit::Group(edits))?;
+        } else {
+            self.apply("Resize box", Edit::Group(edits))?;
+        }
+        Ok(())
     }
 
     /// Make a rectangular panel span `a` to `b`. With `in_drag` set, this is one
@@ -804,6 +925,125 @@ mod tests {
         h.request(Request::EndStroke).unwrap();
         let s = h.request(serde_json::from_str(r#"{"command":"add_panel","args":{"a":[0,0],"b":[20,10]}}"#).unwrap()).unwrap();
         assert_eq!(s.scene.panels[1].normal, [0.0, 0.0, 1.0]);
+    }
+
+    fn tray(floor: FloorFit) -> BoxShape {
+        BoxShape { a: [0.0, 0.0], b: [200.0, 120.0], height: 80.0, floor, raised: 0.0 }
+    }
+
+    #[test]
+    fn a_box_is_five_named_panels_drawn_in_one_undo_step() {
+        let mut h = new_design();
+        let ids = h.add_box(BoxShape { height: 20.0, ..tray(FloorFit::Under) }).unwrap();
+        for height in [35.0, 60.0, 80.0] {
+            h.set_box(ids, BoxShape { height, ..tray(FloorFit::Under) }, true).unwrap();
+        }
+        h.end_stroke();
+        let s = h.snapshot();
+        let names: Vec<&str> = s.scene.panels.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Floor", "Front wall", "Back wall", "Left wall", "Right wall"]);
+        assert_eq!(s.scene.panels.iter().map(|p| p.id).collect::<Vec<_>>(), ids);
+        let sizes: Vec<[f64; 2]> = s.scene.panels.iter().map(|p| p.size).collect();
+        assert_eq!(sizes, [[200.0, 120.0], [200.0, 77.0], [200.0, 77.0], [114.0, 77.0], [114.0, 77.0]]);
+        assert!(s.scene.panels.iter().all(|p| p.rectangular && p.problem.is_none()));
+        assert_eq!(s.flat.sheets.iter().map(|sheet| sheet.parts.len()).sum::<usize>(), 5);
+        assert!(s.flat.warnings.is_empty());
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box"]);
+        h.undo();
+        assert!(h.document().panels.is_empty() && h.document().sketches.is_empty());
+        h.redo();
+        assert_eq!(h.snapshot().scene, s.scene);
+        let text = crate::file::to_json(h.document()).unwrap();
+        assert_eq!(&crate::file::from_json(&text).unwrap(), h.document());
+    }
+
+    #[test]
+    fn the_walls_thicken_inward_from_the_box_outside() {
+        let mut h = new_design();
+        h.add_box(tray(FloorFit::Under)).unwrap();
+        let panels = h.snapshot().scene.panels;
+        // Each wall's lower face and the way it thickens, in space.
+        let front = &panels[1];
+        assert_eq!((front.origin, front.normal), ([0.0, 3.0, 0.0], [0.0, -1.0, 0.0]));
+        let back = &panels[2];
+        assert_eq!((back.origin, back.normal), ([0.0, 120.0, 0.0], [0.0, -1.0, 0.0]));
+        let left = &panels[3];
+        assert_eq!((left.origin, left.normal), ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        let right = &panels[4];
+        assert_eq!((right.origin, right.normal), ([197.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn reshaping_a_box_keeps_every_panel_and_edge_id() {
+        let mut h = new_design();
+        let ids = h.add_box(tray(FloorFit::Under)).unwrap();
+        h.end_stroke();
+        let before = h.snapshot().scene;
+        let moved = BoxShape { a: [10.0, 5.0], b: [310.0, 155.0], height: 40.0, floor: FloorFit::Inside, raised: 6.0 };
+        h.set_box(ids, moved, false).unwrap();
+        let after = h.snapshot().scene;
+        for (old, new) in before.panels.iter().zip(&after.panels) {
+            assert_eq!(old.id, new.id);
+            assert_eq!(old.edges.iter().map(|e| e.id).collect::<Vec<_>>(), new.edges.iter().map(|e| e.id).collect::<Vec<_>>());
+        }
+        assert_eq!(after.panels[0].size, [294.0, 144.0]);
+        assert_eq!(after.panels[0].origin, [0.0, 0.0, 6.0]);
+        assert_eq!(after.panels[1].size, [300.0, 40.0]);
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Resize box"]);
+        // The same shape again is not an edit.
+        h.set_box(ids, moved, false).unwrap();
+        assert_eq!(h.undo_labels().count(), 2);
+        h.undo();
+        assert_eq!(h.snapshot().scene, before);
+    }
+
+    #[test]
+    fn a_box_follows_the_material_thickness_when_it_is_made() {
+        for thickness in [1.5, 3.0, 6.0, 12.0] {
+            let mut h = new_design();
+            let material = h.document().materials[0].id;
+            h.set_material_numbers(material, thickness, 0.15).unwrap();
+            h.add_box(tray(FloorFit::Under)).unwrap();
+            let panels = h.snapshot().scene.panels;
+            assert_eq!(panels[1].size, [200.0, 80.0 - thickness]);
+            assert_eq!(panels[3].size, [120.0 - 2.0 * thickness, 80.0 - thickness]);
+        }
+    }
+
+    #[test]
+    fn a_second_box_is_numbered_and_a_bad_box_changes_nothing() {
+        let mut h = new_design();
+        h.add_box(tray(FloorFit::Under)).unwrap();
+        h.end_stroke();
+        let ids = h.add_box(BoxShape { a: [300.0, 0.0], b: [400.0, 80.0], ..tray(FloorFit::Inside) }).unwrap();
+        h.end_stroke();
+        assert_eq!(h.document().panel(ids[0]).unwrap().name, "Floor 2");
+        assert_eq!(h.document().panel(ids[4]).unwrap().name, "Right wall 2");
+
+        let before = h.document().clone();
+        let small = BoxShape { a: [0.0, 0.0], b: [5.0, 50.0], ..tray(FloorFit::Under) };
+        assert_eq!(h.add_box(small).unwrap_err().to_string(), "Box width must be more than twice the material thickness");
+        assert_eq!(h.set_box(ids, BoxShape { height: 2.0, ..tray(FloorFit::Under) }, true).unwrap_err().to_string(), "Box height must be more than the material thickness");
+        let mut gone = ids;
+        gone[2] = PanelId(9999);
+        assert_eq!(h.set_box(gone, tray(FloorFit::Under), true).unwrap_err().to_string(), "That box no longer exists");
+        assert_eq!(h.document().panels, before.panels);
+        assert_eq!(h.document().sketches, before.sketches);
+    }
+
+    #[test]
+    fn box_requests_arrive_as_json() {
+        let mut h = new_design();
+        let s = h.request(serde_json::from_str(r#"{"command":"add_box","args":{"a":[0,0],"b":[200,120],"height":50}}"#).unwrap()).unwrap();
+        let ids: Vec<String> = s.scene.panels.iter().map(|p| p.id.to_string()).collect();
+        assert_eq!(s.scene.panels[0].size, [200.0, 120.0]);
+        let set = format!(r#"{{"command":"set_box","args":{{"panels":[{}],"a":[0,0],"b":[200,120],"height":80,"floor":"inside","raised":6,"in_drag":true}}}}"#, ids.join(","));
+        let s = h.request(serde_json::from_str(&set).unwrap()).unwrap();
+        assert_eq!(s.scene.panels[0].size, [194.0, 114.0]);
+        assert_eq!(s.scene.panels[1].size, [200.0, 80.0]);
+        assert_eq!(s.undo.as_deref(), Some("Draw box"));
+        assert!(h.cancel_stroke());
+        assert!(h.snapshot().scene.panels.is_empty());
     }
 
     #[test]

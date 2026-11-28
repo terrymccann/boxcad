@@ -8,6 +8,7 @@
 //! - Angles are degrees, counter-clockwise.
 //! - Space is right-handed with Z up. The ground is the XY plane.
 
+pub mod boxes;
 pub mod edit;
 pub mod export;
 pub mod file;

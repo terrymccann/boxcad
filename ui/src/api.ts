@@ -141,6 +141,14 @@ export const api = {
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
   /** Start drawing a rectangular panel between two corners, in the x and y of the plane it is drawn on. */
   addPanel: (plane: Plane, a: Vec2, b: Vec2) => ask("add_panel", { plane, a, b }),
+  /**
+   * Start drawing an open box: a floor and four walls. `a` and `b` are opposite
+   * corners of its outside on the ground; `height` is the box height.
+   */
+  addBox: (a: Vec2, b: Vec2, height: number) => ask("add_box", { a, b, height }),
+  /** Reshape a box while it is being drawn. `panels` are its floor and four walls, as they were made. */
+  setBox: (panels: number[], a: Vec2, b: Vec2, height: number) =>
+    ask("set_box", { panels, a, b, height, in_drag: true }),
   /** Make a rectangular panel span two corners. `inDrag` marks one moment of a drag. */
   setPanelRect: (id: number, a: Vec2, b: Vec2, inDrag: boolean) =>
     ask("set_panel_rect", { id, a, b, in_drag: inDrag }),

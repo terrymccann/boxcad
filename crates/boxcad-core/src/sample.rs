@@ -45,3 +45,21 @@ pub fn one_panel_on(plane: Plane, width: f64, length: f64, thickness: f64, kerf:
     )?;
     Ok(history)
 }
+
+/// An open box of one material standing at the origin, made the way the Box
+/// tool makes it. Sizes are the box's outside, in millimeters.
+pub fn open_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64) -> Result<History, String> {
+    let mut history = History::new(Document::new("Sample box"));
+    let material = Material {
+        id: MaterialId(history.allocate_id()),
+        name: "Birch ply".into(),
+        thickness,
+        kerf,
+        sheet: SheetSize { width: 600.0, length: 400.0 },
+        grain: Grain::None,
+    };
+    history.apply("Add material", Edit::add(Item::Material(material))).map_err(|e| e.to_string())?;
+    history.add_box(shape).map_err(|e| e.to_string())?;
+    history.end_stroke();
+    Ok(history)
+}
