@@ -23,6 +23,47 @@ creates each one and runs `gh secret set` himself.
 A pre-release is uploaded under `releases/<tag>/` and touches neither the
 download link nor `latest.json`, so it is a safe dry run of the whole pipeline.
 
+## Testing the draft (step 4)
+
+Download the installer. A draft is visible only to the repository's owner.
+
+```
+gh release download vX.Y.Z --repo terrymccann/boxcad --pattern "*.dmg" --dir "$HOME/Desktop"
+```
+
+If that leaves no file behind, download it in the browser instead: open
+https://github.com/terrymccann/boxcad/releases while signed in, find the draft
+and click the `.dmg` under **Assets**.
+
+Open the disk image and check the app inside it. The build notarizes the app,
+not the disk image around it, so run the checks on the app: `spctl` on the
+`.dmg` itself answers "Unnotarized Developer ID" even when everything is right.
+
+```
+hdiutil attach "$HOME"/Desktop/Box*.dmg
+codesign --verify --deep --strict --verbose=2 "/Volumes/Box CAD/Box CAD.app"
+xcrun stapler validate "/Volumes/Box CAD/Box CAD.app"
+```
+
+Expect `valid on disk`, `satisfies its Designated Requirement` and
+`The validate action worked!`. Then drag Box CAD to Applications, open it from
+there, check **Box CAD > About Box CAD** for the version, and export one panel.
+
+## Checking a published release (after step 5)
+
+```
+curl -I "https://downloads.boxcad.app/releases/vX.Y.Z/Box.CAD_X.Y.Z_universal.dmg"
+curl -I "https://downloads.boxcad.app/latest.json"
+```
+
+The first answers `HTTP/2 200`. The second answers `200` once a full release
+has been published, and stays as it was after a pre-release (`404` until the
+first full release). `gh run watch` right after step 5 may say there is nothing
+in progress: publishing takes under a minute, so look at
+`gh run list --workflow publish.yml --repo terrymccann/boxcad` instead.
+
+The pipeline was proven end to end with `v0.1.0-beta.1` on 2026-11-28.
+
 ## What must exist first
 
 | What | Where it lives |
