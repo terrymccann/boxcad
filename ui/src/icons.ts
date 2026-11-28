@@ -45,6 +45,7 @@ const PATHS = {
   search: "M5 11a6 6 0 1 0 12 0 6 6 0 1 0-12 0M20 20l-4.6-4.6",
   export: "M12 15V4M8 8l4-4 4 4M5 14v5h14v-5",
   close: "M6 6l12 12M18 6 6 18",
+  chevron: "M7 14l5-5 5 5",
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -75,7 +75,11 @@ export class Pills {
     );
     const material = snapshot.materials[0];
     this.material.hidden = !material;
-    if (material) this.material.replaceChildren(...entry("Material", material.name).childNodes);
+    if (material) {
+      this.material.innerHTML = icon("chevron", 16);
+      this.material.prepend(...entry("Material", material.name).childNodes);
+      this.material.setAttribute("aria-label", `Material: ${material.name}. Open material settings`);
+    }
     this.readout.hidden = !material && !snapshot.scene.panels.length;
   }
 
