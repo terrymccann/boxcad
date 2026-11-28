@@ -2,8 +2,8 @@
 //! space, and how thick it is. The interface extrudes these for display and
 //! computes nothing else.
 
-use crate::id::PanelId;
-use crate::model::{Document, ThicknessSide};
+use crate::id::{EntityId, PanelId};
+use crate::model::{Document, Shape, ThicknessSide};
 use crate::outline::outline;
 use serde::Serialize;
 
@@ -11,6 +11,15 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Scene {
     pub panels: Vec<PanelView>,
+}
+
+/// A straight edge of a panel that can be picked and dragged.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EdgeView {
+    pub id: EntityId,
+    /// Its ends, in the panel's own x and y.
+    pub from: [f64; 2],
+    pub to: [f64; 2],
 }
 
 /// One panel, ready to draw.
@@ -34,6 +43,11 @@ pub struct PanelView {
     pub holes: Vec<Vec<[f64; 2]>>,
     /// The outline's overall width and depth, along its own x and y.
     pub size: [f64; 2],
+    /// Whether the outline is a plain rectangle, which can be sized by typing
+    /// a width and depth and by dragging its edges.
+    pub rectangular: bool,
+    /// The outline's straight edges.
+    pub edges: Vec<EdgeView>,
     /// Why the panel cannot be drawn, if it cannot. The outline is then empty.
     pub problem: Option<String>,
 }
@@ -58,6 +72,14 @@ pub fn scene(document: &Document) -> Scene {
                 Err(e) => (Vec::new(), Vec::new(), Some(e.to_string())),
             };
             let size = extent(&outer);
+            let edges = sketch
+                .entities
+                .iter()
+                .filter_map(|e| match e.shape {
+                    Shape::Line { from, to } => Some(EdgeView { id: e.id, from, to }),
+                    _ => None,
+                })
+                .collect();
             Some(PanelView {
                 id: panel.id,
                 name: panel.name.clone(),
@@ -70,6 +92,8 @@ pub fn scene(document: &Document) -> Scene {
                 outline: outer,
                 holes,
                 size,
+                rectangular: crate::rect::rect_of(sketch).is_some(),
+                edges,
                 problem,
             })
         })
@@ -104,6 +128,9 @@ mod tests {
             assert_eq!(p.normal, [0.0, 0.0, 1.0]);
             assert_eq!(p.outline, [[0.0, 0.0], [200.0, 0.0], [200.0, 120.0], [0.0, 120.0]]);
             assert_eq!(p.size, [200.0, 120.0]);
+            assert!(p.rectangular);
+            assert_eq!(p.edges.len(), 4);
+            assert_eq!((p.edges[1].from, p.edges[1].to), ([200.0, 0.0], [200.0, 120.0]));
             assert!(p.holes.is_empty() && p.problem.is_none());
         }
     }
@@ -128,6 +155,8 @@ mod tests {
         let p = &scene(history.document()).panels[0];
         assert!(p.outline.is_empty());
         assert_eq!(p.size, [0.0, 0.0]);
+        assert!(!p.rectangular);
+        assert_eq!(p.edges.len(), 3);
         assert!(p.problem.as_deref().is_some_and(|m| m.contains("open outline")));
     }
 }

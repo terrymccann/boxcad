@@ -9,6 +9,7 @@ export interface ViewColors {
   gridMajor: THREE.Color;
   wood: THREE.Color;
   woodEdge: THREE.Color;
+  selection: THREE.Color;
   groundShadow: number;
 }
 
@@ -22,6 +23,7 @@ export function viewColors(): ViewColors {
     gridMajor: color("--grid-major"),
     wood: color("--wood"),
     woodEdge: color("--wood-edge"),
+    selection: color("--selection"),
     groundShadow: Number(token("--ground-shadow")),
   };
 }

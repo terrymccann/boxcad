@@ -34,6 +34,13 @@ cargo run -p boxcad-cli -- sample panel.boxcad    # write a one-panel project
 cargo run -p boxcad-cli -- info panel.boxcad      # open it, check it, list its contents
 ```
 
+To work on the interface in a web browser, with the real core behind it:
+
+```
+cargo run -p boxcad-cli -- serve    # in one Terminal window
+npm run dev                         # in another, then open http://localhost:5174
+```
+
 A project is a `.boxcad` file: versioned JSON that describes the design.
 
 ## Version

@@ -21,6 +21,7 @@ interface Group {
 }
 
 const soon = (id: string, label: string, name: IconName): Tool => ({ id, label, icon: name, ready: false });
+const ready = (id: string, label: string, name: IconName): Tool => ({ id, label, icon: name, ready: true });
 
 const GROUPS: Group[] = [
   {
@@ -33,7 +34,7 @@ const GROUPS: Group[] = [
       soon("floor", "Floor", "floor"),
       soon("walls", "Walls", "walls"),
       soon("divider", "Divider", "divider"),
-      soon("panel", "Panel", "panel"),
+      ready("panel", "Panel", "panel"),
       soon("lid", "Lid", "lid"),
     ],
   },
@@ -55,7 +56,7 @@ const GROUPS: Group[] = [
     label: "Modify",
     icon: "modify",
     tools: [
-      soon("push-pull", "Push/pull", "pushPull"),
+      ready("push-pull", "Push/pull", "pushPull"),
       soon("move", "Move", "move"),
       soon("round-corner", "Round corner", "roundCorner"),
       soon("profile-edge", "Profile edge", "profileEdge"),
@@ -82,8 +83,13 @@ export class Toolbar {
   private flyout = document.createElement("div");
   private buttons = new Map<string, HTMLButtonElement>();
   private openGroup: string | null = null;
+  private active: string | null = null;
 
-  constructor(host: HTMLElement) {
+  /**
+   * `pick` is called with a tool's id when it is pressed, or with null when the
+   * tool in use is pressed again to put it away.
+   */
+  constructor(host: HTMLElement, private pick: (tool: string | null) => void) {
     this.root.className = "toolbar floating";
     const handle = grip();
     const nav = document.createElement("nav");
@@ -109,8 +115,20 @@ export class Toolbar {
     float(host, this.root, handle, "toolbar", () => ({ left: 12, top: 66 }));
   }
 
+  /** Show which tool is in use, opening its group so it can be seen. */
+  setActive(tool: string | null) {
+    this.active = tool;
+    const group = GROUPS.find((g) => g.tools.some((t) => t.id === tool));
+    if (group) this.openGroup = group.id;
+    this.render();
+  }
+
   private toggle(id: string) {
     this.openGroup = this.openGroup === id ? null : id;
+    this.render();
+  }
+
+  private render() {
     for (const [groupId, button] of this.buttons) {
       if (button.hasAttribute("aria-expanded")) {
         button.setAttribute("aria-expanded", String(groupId === this.openGroup));
@@ -126,6 +144,10 @@ export class Toolbar {
       ...group.tools.map((tool) => {
         const button = toolButton(tool.label, tool.icon);
         button.disabled = !tool.ready;
+        if (tool.ready) {
+          button.setAttribute("aria-pressed", String(tool.id === this.active));
+          button.addEventListener("click", () => this.pick(tool.id === this.active ? null : tool.id));
+        }
         return button;
       }),
     );

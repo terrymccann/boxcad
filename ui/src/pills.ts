@@ -60,7 +60,7 @@ export class Pills {
     host.append(project, bar, this.readout);
   }
 
-  update(snapshot: Snapshot) {
+  update(snapshot: Snapshot, selected: number | null) {
     this.name.textContent = snapshot.name;
     this.state.textContent = snapshot.modified ? "Edited" : "No changes";
 
@@ -69,10 +69,16 @@ export class Pills {
     this.redo.disabled = !snapshot.redo;
     this.redo.setAttribute("aria-label", snapshot.redo ? `Redo: ${snapshot.redo}` : "Redo");
 
+    // The selected panel's size; with nothing selected, the only panel's, or a count.
     const units = snapshot.display_units;
-    this.sizes.replaceChildren(
-      ...snapshot.scene.panels.map((p) => entry(p.name, formatSize([p.size[0], p.size[1], p.thickness], units))),
-    );
+    const panels = snapshot.scene.panels;
+    const shown = panels.find((p) => p.id === selected) ?? (panels.length === 1 ? panels[0] : null);
+    if (shown) {
+      this.sizes.replaceChildren(entry(shown.name, formatSize([shown.size[0], shown.size[1], shown.thickness], units)));
+    } else {
+      this.sizes.replaceChildren(...(panels.length ? [entry("Panels", String(panels.length))] : []));
+    }
+    this.sizes.hidden = !panels.length;
     const material = snapshot.materials[0];
     this.material.hidden = !material;
     if (material) {

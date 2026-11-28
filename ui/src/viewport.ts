@@ -3,7 +3,10 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { PanelView, Scene } from "./api";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import type { PanelView, Scene, Vec2 } from "./api";
 import { Grid } from "./grid";
 import { onThemeChange, viewColors } from "./theme";
 
@@ -17,6 +20,32 @@ export interface ViewAngle {
 export const HOME_VIEW: ViewAngle = { around: -55, fromTop: 58 };
 
 const TURN_MS = 280;
+/** A press that moves less than this many pixels is a click, not a drag. */
+const CLICK_SLOP = 5;
+
+/** One edge of one panel. */
+export interface EdgeRef {
+  panel: number;
+  edge: number;
+}
+
+/**
+ * A tool that works in the 3D view. While one is set, a press goes to the tool
+ * first; if the tool takes it, the drag belongs to the tool and the view does
+ * not orbit.
+ */
+export interface ViewTool {
+  /** The mouse pointer to show over the view. */
+  cursor: string;
+  /** A press. Return true to take the drag that follows. */
+  down(e: PointerEvent): boolean;
+  move(e: PointerEvent): void;
+  up(e: PointerEvent): void;
+  /** The pointer moved with nothing pressed. Mouse only, so nothing may depend on it. */
+  hover?(e: PointerEvent): void;
+  /** Stop: the drag was abandoned or the tool put away. */
+  cancel(): void;
+}
 
 export class Viewport {
   private renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -29,6 +58,16 @@ export class Viewport {
   private panels = new THREE.Group();
   private wood = new THREE.MeshLambertMaterial();
   private woodEdge = new THREE.LineBasicMaterial();
+  private highlight = new LineMaterial({ linewidth: 2.5, depthTest: false, transparent: true });
+  private hotLine = new LineMaterial({ linewidth: 5, depthTest: false, transparent: true });
+  private marks = new THREE.Group();
+  private shown: Scene = { panels: [] };
+  private selected: number | null = null;
+  private hotEdge: EdgeRef | null = null;
+  private tool: ViewTool | null = null;
+  private press: { x: number; y: number; taken: boolean; dragged: boolean } | null = null;
+  /** Called when the view is clicked, with the panel under the pointer if any. */
+  onClick: (panel: number | null) => void = () => {};
   private bounds = new THREE.Sphere(new THREE.Vector3(100, 60, 0), 120);
   private drawQueued = false;
   private turning = 0;
@@ -63,7 +102,9 @@ export class Viewport {
     this.shadowCatcher.receiveShadow = true;
     this.shadowCatcher.renderOrder = -1;
 
-    this.scene.add(this.grid.mesh, this.shadowCatcher, this.panels);
+    this.marks.renderOrder = 10;
+    this.scene.add(this.grid.mesh, this.shadowCatcher, this.panels, this.marks);
+    this.listen();
 
     this.applyTheme();
     onThemeChange(() => this.applyTheme());
@@ -78,9 +119,11 @@ export class Viewport {
       this.panels.remove(child);
       child.traverse((part) => (part as Partial<THREE.Mesh>).geometry?.dispose());
     }
+    this.shown = scene;
     for (const panel of scene.panels) {
       if (panel.outline.length >= 3) this.panels.add(this.buildPanel(panel));
     }
+    this.drawMarks();
 
     const box = new THREE.Box3().setFromObject(this.panels);
     if (!box.isEmpty()) box.getBoundingSphere(this.bounds);
@@ -120,6 +163,180 @@ export class Viewport {
       if (t < 1) requestAnimationFrame(step);
     };
     step(began);
+  }
+
+  /** Outline one panel as selected, or none. */
+  select(panel: number | null) {
+    this.selected = panel;
+    this.drawMarks();
+    this.draw();
+  }
+
+  /** Mark one edge as the one a press would grab, or none. */
+  setHotEdge(edge: EdgeRef | null) {
+    if (edge?.panel === this.hotEdge?.panel && edge?.edge === this.hotEdge?.edge) return;
+    this.hotEdge = edge;
+    this.drawMarks();
+    this.draw();
+  }
+
+  /** Hand presses in the view to a tool, or to nothing. */
+  setTool(tool: ViewTool | null) {
+    if (this.press?.taken) this.tool?.cancel();
+    this.press = null;
+    this.controls.enabled = true;
+    this.tool = tool;
+    this.setHotEdge(null);
+    this.host.style.cursor = tool?.cursor ?? "";
+  }
+
+  /** Where on the ground the pointer is, in millimeters, or null if it is off the ground. */
+  groundPoint(e: PointerEvent): Vec2 | null {
+    const ray = this.rayAt(e);
+    const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
+    return hit && hit.distanceTo(this.camera.position) < this.camera.far ? [hit.x, hit.y] : null;
+  }
+
+  /** The panel under the pointer, if any. */
+  panelAt(e: PointerEvent): number | null {
+    const hit = this.rayAt(e).intersectObjects(this.panels.children, true)[0];
+    for (let o: THREE.Object3D | null = hit?.object ?? null; o; o = o.parent) {
+      if (typeof o.userData.panelId === "number") return o.userData.panelId;
+    }
+    return null;
+  }
+
+  /** The straight edge nearest the pointer on screen, if one is within reach. */
+  edgeAt(e: PointerEvent): EdgeRef | null {
+    const reach = e.pointerType === "touch" ? 28 : 14;
+    const box = this.renderer.domElement.getBoundingClientRect();
+    const pointer = new THREE.Vector2(e.clientX - box.left, e.clientY - box.top);
+    const onScreen = (p: THREE.Vector3) => {
+      const v = p.clone().project(this.camera);
+      return new THREE.Vector2(((v.x + 1) / 2) * box.width, ((1 - v.y) / 2) * box.height);
+    };
+    let best: { ref: EdgeRef; distance: number } | null = null;
+    for (const panel of this.shown.panels) {
+      if (!panel.rectangular) continue;
+      for (const edge of panel.edges) {
+        // Measure to the edge's top line, which is the one facing the viewer.
+        const a = onScreen(inSpace(panel, edge.from, panel.thickness));
+        const b = onScreen(inSpace(panel, edge.to, panel.thickness));
+        const along = b.clone().sub(a);
+        const t = THREE.MathUtils.clamp(pointer.clone().sub(a).dot(along) / (along.lengthSq() || 1), 0, 1);
+        const distance = a.add(along.multiplyScalar(t)).distanceTo(pointer);
+        if (distance <= reach && (!best || distance < best.distance)) {
+          best = { ref: { panel: panel.id, edge: edge.id }, distance };
+        }
+      }
+    }
+    return best?.ref ?? null;
+  }
+
+  /** A ground point in a panel's own x and y. */
+  inPanel(panel: number, ground: Vec2): Vec2 | null {
+    const p = this.shown.panels.find((v) => v.id === panel);
+    if (!p) return null;
+    const d = new THREE.Vector3(ground[0], ground[1], 0).sub(new THREE.Vector3(...p.origin));
+    return [d.dot(new THREE.Vector3(...p.x_axis)), d.dot(new THREE.Vector3(...p.y_axis))];
+  }
+
+  private rayAt(e: PointerEvent): THREE.Raycaster {
+    const box = this.renderer.domElement.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(
+      new THREE.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2),
+      this.camera,
+    );
+    return ray;
+  }
+
+  /**
+   * Presses reach here before the orbit controls. A tool may take the drag;
+   * otherwise the view orbits as usual, and a press that never moves is a click.
+   */
+  private listen() {
+    const canvas = this.renderer.domElement;
+    this.host.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        const taken = this.tool?.down(e) ?? false;
+        this.press = { x: e.clientX, y: e.clientY, taken, dragged: false };
+        if (taken) {
+          this.controls.enabled = false;
+          canvas.setPointerCapture(e.pointerId);
+        }
+      },
+      true,
+    );
+    this.host.addEventListener("pointermove", (e) => {
+      if (!e.isPrimary) return;
+      const press = this.press;
+      if (!press) {
+        this.tool?.hover?.(e);
+        return;
+      }
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP) press.dragged = true;
+      if (press.taken) this.tool?.move(e);
+    });
+    const release = (e: PointerEvent, finished: boolean) => {
+      const press = this.press;
+      if (!press || !e.isPrimary) return;
+      this.press = null;
+      if (press.taken) {
+        this.controls.enabled = true;
+        if (finished) this.tool?.up(e);
+        else this.tool?.cancel();
+      } else if (finished && !press.dragged) {
+        this.onClick(this.panelAt(e));
+      }
+    };
+    this.host.addEventListener("pointerup", (e) => release(e, true));
+    this.host.addEventListener("pointercancel", (e) => release(e, false));
+  }
+
+  /** Give up the drag a tool has taken. Returns whether there was one. */
+  cancelDrag(): boolean {
+    if (!this.press?.taken) return false;
+    this.press = null;
+    this.controls.enabled = true;
+    this.tool?.cancel();
+    return true;
+  }
+
+  /** Redraw the selection outline and the hot edge. */
+  private drawMarks() {
+    for (const child of [...this.marks.children]) {
+      this.marks.remove(child);
+      (child as LineSegments2).geometry.dispose();
+    }
+    const selected = this.panels.children.find((g) => g.userData.panelId === this.selected);
+    const edges = selected?.children.find((c): c is THREE.LineSegments => c instanceof THREE.LineSegments);
+    if (selected && edges) {
+      const outline = new LineSegments2(
+        new LineSegmentsGeometry().setPositions(edges.geometry.getAttribute("position").array as Float32Array),
+        this.highlight,
+      );
+      outline.matrix.copy(selected.matrix);
+      outline.matrixAutoUpdate = false;
+      outline.renderOrder = 10;
+      this.marks.add(outline);
+    }
+
+    const panel = this.shown.panels.find((p) => p.id === this.hotEdge?.panel);
+    const edge = panel?.edges.find((e) => e.id === this.hotEdge?.edge);
+    if (panel && edge) {
+      // The face of the panel along this edge: its top and bottom lines and both ends.
+      const [a, b] = [inSpace(panel, edge.from, 0), inSpace(panel, edge.to, 0)];
+      const [c, d] = [inSpace(panel, edge.from, panel.thickness), inSpace(panel, edge.to, panel.thickness)];
+      const face = new LineSegments2(
+        new LineSegmentsGeometry().setPositions([a, b, c, d, a, c, b, d].flatMap((v) => v.toArray())),
+        this.hotLine,
+      );
+      face.renderOrder = 11;
+      this.marks.add(face);
+    }
   }
 
   /** Be told whenever the camera moves, and once straight away. */
@@ -189,6 +406,8 @@ export class Viewport {
     this.grid.setColors(colors.gridMinor, colors.gridMajor);
     this.wood.color.copy(colors.wood);
     this.woodEdge.color.copy(colors.woodEdge);
+    this.highlight.color.copy(colors.selection);
+    this.hotLine.color.copy(colors.selection);
     this.shadowCatcher.material.opacity = colors.groundShadow;
     this.draw();
   }
@@ -197,6 +416,8 @@ export class Viewport {
     const { clientWidth: width, clientHeight: height } = this.host;
     if (!width || !height) return;
     this.renderer.setSize(width, height);
+    this.highlight.resolution.set(width, height);
+    this.hotLine.resolution.set(width, height);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.draw();
@@ -217,4 +438,12 @@ export class Viewport {
       for (const listener of this.cameraListeners) listener(this.camera);
     });
   }
+}
+
+/** A point given in a panel's own x and y, lifted `height` through its thickness, in space. */
+function inSpace(panel: PanelView, point: Vec2, height: number): THREE.Vector3 {
+  return new THREE.Vector3(...panel.origin)
+    .addScaledVector(new THREE.Vector3(...panel.x_axis), point[0])
+    .addScaledVector(new THREE.Vector3(...panel.y_axis), point[1])
+    .addScaledVector(new THREE.Vector3(...panel.normal), height);
 }

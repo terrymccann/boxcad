@@ -1,7 +1,7 @@
 //! Undo and redo: a document together with the edits that step it backward and
 //! forward, and a note of which state was last saved.
 
-use crate::edit::{Edit, EditError};
+use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::model::Document;
 
 /// One entry in the undo or redo list.
@@ -26,6 +26,8 @@ pub struct History {
     state: u64,
     next_state: u64,
     saved_state: Option<u64>,
+    /// Set while the newest undo step is a drag still in progress on this item.
+    stroke: Option<ItemId>,
 }
 
 impl History {
@@ -39,6 +41,7 @@ impl History {
             state: 0,
             next_state: 1,
             saved_state: Some(0),
+            stroke: None,
         }
     }
 
@@ -59,17 +62,66 @@ impl History {
         self.redo.clear();
         self.state = self.next_state;
         self.next_state += 1;
+        self.stroke = None;
         Ok(())
+    }
+
+    /// Make an edit that begins a drag on `item`, such as adding the panel a
+    /// drag is about to size. Later [`History::apply_stroke`] calls on the same
+    /// item fold into this step.
+    pub fn apply_opening_stroke(
+        &mut self,
+        label: impl Into<String>,
+        edit: Edit,
+        item: ItemId,
+    ) -> Result<(), EditError> {
+        self.apply(label, edit)?;
+        self.stroke = Some(item);
+        Ok(())
+    }
+
+    /// Replace an item as one moment of a drag. Every moment of a drag on the
+    /// same item is one undo step: the first call makes the step and the rest
+    /// fold into it, so undo returns to how things were before the drag began.
+    pub fn apply_stroke(&mut self, label: impl Into<String>, item: Item) -> Result<(), EditError> {
+        let id = item.id();
+        if self.stroke != Some(id) {
+            return self.apply_opening_stroke(label, Edit::Replace(item), id);
+        }
+        // The step already holds the edit that undoes the whole drag. This
+        // moment's own inverse is not needed.
+        self.document.apply(Edit::Replace(item))?;
+        self.state = self.next_state;
+        self.next_state += 1;
+        Ok(())
+    }
+
+    /// Finish a drag. The next drag, even on the same item, is its own step.
+    pub fn end_stroke(&mut self) {
+        self.stroke = None;
+    }
+
+    /// Give up a drag in progress, putting everything back as it was before it
+    /// began. Returns false if no drag was in progress.
+    pub fn cancel_stroke(&mut self) -> bool {
+        if self.stroke.is_none() {
+            return false;
+        }
+        self.undo();
+        self.redo.pop();
+        true
     }
 
     /// Step back one edit. Returns its label, or `None` if there is nothing to undo.
     pub fn undo(&mut self) -> Option<String> {
+        self.stroke = None;
         Self::step(&mut self.document, &mut self.state, &mut self.undo, &mut self.redo)
     }
 
     /// Step forward one undone edit. Returns its label, or `None` if there is
     /// nothing to redo.
     pub fn redo(&mut self) -> Option<String> {
+        self.stroke = None;
         Self::step(&mut self.document, &mut self.state, &mut self.redo, &mut self.undo)
     }
 
@@ -200,6 +252,90 @@ mod tests {
         let clash = parameter(&mut h, "a", 2.0);
         assert!(h.apply("Add a again", Edit::add(Item::Parameter(clash))).is_err());
         assert_eq!(h.undo_labels().count(), 1);
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut h = History::new(Document::new("Test"));
+        add(&mut h, "a");
+        let original = h.document().parameters[0].clone();
+        let at = |value: f64| Item::Parameter(Parameter { value, ..original.clone() });
+
+        for value in [2.0, 3.0, 4.0] {
+            h.apply_stroke("Drag a", at(value)).unwrap();
+        }
+        h.end_stroke();
+        assert_eq!(h.document().parameters[0].value, 4.0);
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a", "Drag a"]);
+
+        assert_eq!(h.undo().as_deref(), Some("Drag a"));
+        assert_eq!(h.document().parameters[0].value, 1.0);
+        h.redo();
+        assert_eq!(h.document().parameters[0].value, 4.0);
+
+        // A second drag on the same item, after the first ended, is a second step.
+        h.apply_stroke("Drag a", at(9.0)).unwrap();
+        assert_eq!(h.undo_labels().count(), 3);
+    }
+
+    #[test]
+    fn a_drag_never_folds_into_an_unrelated_step() {
+        let mut h = History::new(Document::new("Test"));
+        add(&mut h, "a");
+        add(&mut h, "b");
+        let a = h.document().parameters[0].clone();
+        let b = h.document().parameters[1].clone();
+
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 5.0, ..a.clone() })).unwrap();
+        // Dragging something else, an ordinary edit, or an undo each end the drag.
+        h.apply_stroke("Drag b", Item::Parameter(Parameter { value: 6.0, ..b })).unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 7.0, ..a.clone() })).unwrap();
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a", "Add b", "Drag a", "Drag b", "Drag a"]);
+        add(&mut h, "c");
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 8.0, ..a.clone() })).unwrap();
+        h.undo();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 9.0, ..a })).unwrap();
+        assert_eq!(h.undo_labels().count(), 7);
+        h.undo();
+        assert_eq!(h.document().parameters[0].value, 7.0);
+    }
+
+    #[test]
+    fn a_cancelled_drag_leaves_no_trace() {
+        let mut h = History::new(Document::new("Test"));
+        add(&mut h, "a");
+        h.mark_saved();
+        let a = h.document().parameters[0].clone();
+        assert!(!h.cancel_stroke(), "nothing to cancel yet");
+
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 5.0, ..a.clone() })).unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 6.0, ..a.clone() })).unwrap();
+        assert!(h.cancel_stroke());
+        assert_eq!(h.document().parameters[0], a);
+        assert!(!h.can_redo() && !h.is_modified());
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a"]);
+        assert!(!h.cancel_stroke());
+
+        // A drag that began by adding something takes that thing away again.
+        let b = parameter(&mut h, "b", 1.0);
+        let id = Item::Parameter(b.clone()).id();
+        h.apply_opening_stroke("Draw b", Edit::add(Item::Parameter(b.clone())), id).unwrap();
+        h.apply_stroke("Draw b", Item::Parameter(Parameter { value: 2.0, ..b })).unwrap();
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a", "Draw b"]);
+        assert!(h.cancel_stroke());
+        assert_eq!(names(&h), ["a"]);
+    }
+
+    #[test]
+    fn a_refused_moment_of_a_drag_keeps_the_drag_going() {
+        let mut h = History::new(Document::new("Test"));
+        add(&mut h, "a");
+        let a = h.document().parameters[0].clone();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 5.0, ..a.clone() })).unwrap();
+        assert!(h.apply_stroke("Drag a", Item::Parameter(Parameter { value: f64::NAN, ..a.clone() })).is_err());
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 6.0, ..a })).unwrap();
+        assert_eq!(h.undo_labels().count(), 2);
+        assert_eq!(h.document().parameters[0].value, 6.0);
     }
 
     #[test]
