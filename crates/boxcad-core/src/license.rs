@@ -27,7 +27,10 @@ pub const PRODUCT: &str = "boxcad";
 /// A license signed by any of them is accepted, so the signing key can be
 /// replaced without stranding earlier buyers. The private halves are Terry's
 /// alone and are never in this repository.
-pub const PUBLIC_KEYS: &[&str] = &[];
+pub const PUBLIC_KEYS: &[&str] = &[
+    // Created by Terry on November 28, 2026.
+    "GqFM3XrCI6ZeSQazmvecEFh9MIdGuBpP0IaqhjDKr5I",
+];
 
 /// The day this version of the app was released, which `scripts/bump.sh`
 /// writes whenever the version changes.
@@ -371,6 +374,18 @@ mod tests {
         }
         assert!(Date::today() > date("2026-01-01"));
         assert!(release_date() > date("2026-01-01"));
+    }
+
+    #[test]
+    fn every_built_in_public_key_is_a_real_key() {
+        assert!(!PUBLIC_KEYS.is_empty(), "with no key built in, no license can ever be accepted");
+        for key in PUBLIC_KEYS {
+            let bytes: [u8; 32] = BASE64.decode(key).expect("base64").try_into().expect("32 bytes");
+            VerifyingKey::from_bytes(&bytes).expect("a point on the curve");
+        }
+        // A license from some other seller is still refused by the built-in keys.
+        let stranger = Seller::new().sell(&["boxcad"], "2099-01-01");
+        assert_eq!(License::from_key(&stranger, PUBLIC_KEYS), Err(LicenseError::BadSignature));
     }
 
     #[test]
