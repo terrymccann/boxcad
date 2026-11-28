@@ -1,7 +1,8 @@
 import "@fontsource-variable/inter";
 import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { chooseFileToOpen, chooseFileToSave, mayDiscard } from "./files";
+import { askAboutChanges, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
+import { FlatCard } from "./flat-card";
 import { MaterialCard } from "./material-card";
 import { PanelCard } from "./panel-card";
 import { Pills } from "./pills";
@@ -32,6 +33,7 @@ function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   if (selected !== null) materialCard.setOpen(false);
   panelCard.update(snapshot, selected, { focus: focusPanel });
   pills.setMaterialOpen(materialCard.open);
+  flatCard.update(snapshot);
   const problems = snapshot.scene.panels.filter((p) => p.problem).map((p) => `${p.name}: ${p.problem}`);
   notify(problems.length ? problems.join(" ") : null);
 }
@@ -46,12 +48,22 @@ function select(panel: number | null, focusPanel = false) {
   if (current) show(current, { focusPanel });
 }
 
-/** Tell the user about something wrong. */
+/** Tell the user about something wrong, or clear the message with nothing. */
 function notify(message: unknown) {
   const notice = document.getElementById("notice")!;
+  window.clearTimeout(noticeTimer);
+  notice.classList.remove("good");
   notice.textContent = message ? String(message) : "";
   notice.hidden = !message;
 }
+
+/** Tell the user something went well. The message clears itself. */
+function confirmDone(message: string) {
+  notify(message);
+  document.getElementById("notice")!.classList.add("good");
+  noticeTimer = window.setTimeout(() => notify(null), 5000);
+}
+let noticeTimer = 0;
 
 // ---- Tools -------------------------------------------------------------------
 
@@ -105,9 +117,17 @@ viewport.onClick = (panel) => select(panel);
 
 // ---- Files -------------------------------------------------------------------
 
-/** Whether the open design may be put away: it has no unsaved changes, or the user agrees to lose them. */
+/**
+ * Whether the open design may be put away. With unsaved changes the user is
+ * asked: Save saves first, Discard goes ahead, Cancel keeps the design open.
+ */
 async function mayLeave(): Promise<boolean> {
-  return !current?.modified || mayDiscard(current.name);
+  if (!current?.modified) return true;
+  const answer = await askAboutChanges(current.name);
+  if (answer !== "save") return answer === "discard";
+  await files.save();
+  // Backing out of the save dialog leaves the changes unsaved, so stay.
+  return !current.modified;
 }
 
 /** Put the open design away for another one, starting clean. */
@@ -134,6 +154,13 @@ const files = {
     const path = current && (await chooseFileToSave(current.name));
     if (path) show(await api.save(path));
   },
+  exportAs: async (format: "svg" | "lbrn2") => {
+    const path = current && (await chooseFileToExport(current.name, format));
+    if (!path || !current) return;
+    show(await api.export(path, format));
+    const sheets = current.flat.sheets.length;
+    confirmDone(sheets > 1 ? `Exported ${sheets} files, one per sheet` : "Exported, ready to cut");
+  },
 };
 
 /** Run a file action, telling the user if it fails. */
@@ -153,6 +180,8 @@ const pills = new Pills(workspace, {
   open: file(files.open),
   save: file(files.save),
   saveAs: file(files.saveAs),
+  toggleFlatParts: () => flatCard.setOpen(!flatCard.open),
+  exportAs: (format) => file(() => files.exportAs(format))(),
   undo: () => void change(api.undo()),
   redo: () => void change(api.redo()),
   toggleMaterial: () => {
@@ -163,6 +192,8 @@ const pills = new Pills(workspace, {
     pills.setMaterialOpen(materialCard.open);
   },
 });
+const flatCard = new FlatCard(workspace, (open) => pills.setFlatPartsOpen(open));
+pills.setFlatPartsOpen(flatCard.open);
 const materialCard = new MaterialCard(workspace, {
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
   setUnits: (units) => change(api.setDisplayUnits(units)),

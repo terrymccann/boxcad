@@ -32,6 +32,7 @@ npm run build
 ```
 cargo run -p boxcad-cli -- sample panel.boxcad    # write a one-panel project
 cargo run -p boxcad-cli -- info panel.boxcad      # open it, check it, list its contents
+cargo run -p boxcad-cli -- export panel.boxcad panel.svg     # or panel.lbrn2: files a laser can cut
 ```
 
 To work on the interface in a web browser, with the real core behind it:

@@ -35,6 +35,13 @@ enum Command {
         #[arg(long, default_value_t = 0.15)]
         kerf: f64,
     },
+    /// Turn a saved project into files a laser can cut, one per sheet.
+    Export {
+        /// The project file to read
+        project: PathBuf,
+        /// Where to write, ending in .svg or .lbrn2
+        output: PathBuf,
+    },
     /// Serve a design to the interface running in a web browser, for working on
     /// the interface without the app. Listens on this computer only.
     Serve {
@@ -59,6 +66,7 @@ fn main() -> ExitCode {
         }
         Command::Info { path } => info(&path),
         Command::Serve { port } => serve(port),
+        Command::Export { project, output } => export(&project, &output),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -149,6 +157,19 @@ fn serve(port: u16) -> Outcome {
             .with_header(header("Access-Control-Allow-Origin", "*"))
             .with_header(header("Access-Control-Allow-Headers", "Content-Type"));
         let _ = incoming.respond(response);
+    }
+    Ok(())
+}
+
+fn export(project: &Path, output: &Path) -> Outcome {
+    use boxcad_core::export::{Format, write};
+    let format = Format::of(output).ok_or("the output must end in .svg or .lbrn2")?;
+    let flat = boxcad_core::flat::flat(&file::load(project)?);
+    for warning in &flat.warnings {
+        eprintln!("warning: {warning}");
+    }
+    for written in write(&flat, output, format)? {
+        println!("Wrote {}", written.display());
     }
     Ok(())
 }

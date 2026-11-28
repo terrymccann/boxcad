@@ -19,6 +19,7 @@
   --label: #4d5764;
   --disabled: #98a2ae;
   --track: #eef0f2;
+  --bed: #2b2f34;
   --track-selected: #ffffff;
   --ok-bg: #e9f5ec;
   --ok-text: #1e5a33;
@@ -47,6 +48,7 @@
     --label: #aab3be;
     --disabled: #5b6573;
     --track: #101215;
+    --bed: #101215;
     --track-selected: #3a424b;
     --ok-bg: #173322;
     --ok-text: #8fd6a6;
@@ -328,8 +330,6 @@ input {
 /* The file menu that drops from the project pill. */
 .menu {
   position: absolute;
-  top: 62px;
-  left: 12px;
   z-index: 6;
   min-width: 200px;
   padding: 5px;
@@ -357,7 +357,17 @@ input {
   outline: none;
 }
 
-.menu-keys {
+.file-menu {
+  top: 62px;
+  left: 12px;
+}
+
+.export-menu {
+  top: 62px;
+  right: 12px;
+}
+
+.menu-detail {
   color: var(--text-secondary);
 }
 
@@ -646,4 +656,76 @@ input {
   color: var(--text-secondary);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* ---- Flat parts card ------------------------------------------------------ */
+
+.flat-card {
+  width: 300px;
+  padding: 5px 10px 10px;
+}
+
+.flat-card .grip {
+  margin: -5px -10px 0;
+}
+
+.flat-card .card-close {
+  margin-right: -10px;
+}
+
+.flat-summary {
+  flex: 1;
+  margin-left: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.flat-sheets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+/* A sheet is always drawn on a dark bed, in both themes, so the red cut lines stand out. */
+.flat-sheet {
+  margin: 0;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--bed);
+}
+
+.flat-sheet svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.flat-sheet figcaption {
+  padding-top: 4px;
+  color: #aab3be;
+  font-size: 11.5px;
+}
+
+.flat-kerf {
+  margin: 6px 2px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.flat-empty {
+  margin: 0;
+  padding: 10px 2px 4px;
+  color: var(--text-secondary);
+}
+
+.flat-card .note {
+  margin-top: 6px;
+}
+
+.notice.good {
+  background: var(--ok-bg);
+  color: var(--ok-text);
 }

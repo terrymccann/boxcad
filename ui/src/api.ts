@@ -46,6 +46,27 @@ export interface Material {
   grain: "none" | "along_width" | "along_height";
 }
 
+/** One part as it will be cut, on its sheet. */
+export interface FlatPart {
+  panel: number;
+  name: string;
+  /** The drawn size: what the part measures once cut. */
+  size: Vec2;
+  /** The paths the laser follows, in millimeters from the sheet's bottom-left, y up. */
+  cuts: Vec2[][];
+  /** Whether the part is too big for its sheet. */
+  oversized: boolean;
+}
+
+export interface FlatSheet {
+  material: string;
+  thickness: number;
+  kerf: number;
+  width: number;
+  height: number;
+  parts: FlatPart[];
+}
+
 /** Everything the interface shows for the open design. */
 export interface Snapshot {
   /** The project file's name without its extension, or "Untitled". */
@@ -59,6 +80,8 @@ export interface Snapshot {
   display_units: Units;
   materials: Material[];
   scene: Scene;
+  /** The parts as they will be cut, with anything to know before cutting. */
+  flat: { sheets: FlatSheet[]; warnings: string[] };
 }
 
 /** False when the interface is open in a plain browser instead of the app. */
@@ -90,6 +113,8 @@ export const api = {
   open: (path: string) => ask("open", { path }),
   /** Write the design to a project file, which becomes its file. */
   save: (path: string) => ask("save", { path }),
+  /** Write the flat parts as files a laser can cut, one per sheet. */
+  export: (path: string, format: "svg" | "lbrn2") => ask("export", { path, format }),
   undo: () => ask("undo"),
   redo: () => ask("redo"),
   /** Thickness and kerf in millimeters. */

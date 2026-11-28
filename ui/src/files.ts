@@ -1,7 +1,7 @@
 // Asking the user where a project file is, and whether unsaved changes may be
 // thrown away. In the app these are the system's own dialogs.
 
-import { ask, open, save } from "@tauri-apps/plugin-dialog";
+import { message, open, save } from "@tauri-apps/plugin-dialog";
 import { inApp } from "./api";
 
 const PROJECT_FILES = [{ name: "Box CAD project", extensions: ["boxcad"] }];
@@ -20,14 +20,29 @@ export async function chooseFileToSave(name: string): Promise<string | null> {
   return save({ title: "Save the project", defaultPath: `${name}.boxcad`, filters: PROJECT_FILES });
 }
 
-/** Ask before throwing away changes that were never saved. True means go ahead. */
-export async function mayDiscard(name: string): Promise<boolean> {
-  const message = `"${name}" has changes that are not saved. They will be lost.`;
-  if (!inApp) return window.confirm(message);
-  return ask(message, {
-    title: "Unsaved changes",
-    kind: "warning",
-    okLabel: "Discard changes",
-    cancelLabel: "Cancel",
-  });
+const EXPORT_FILES = {
+  svg: { name: "SVG drawing", extensions: ["svg"] },
+  lbrn2: { name: "LightBurn project", extensions: ["lbrn2"] },
+};
+
+/** Ask where to write an exported file. Null if the user backs out. */
+export async function chooseFileToExport(name: string, format: "svg" | "lbrn2"): Promise<string | null> {
+  if (!inApp) return window.prompt("Path to export to", `/tmp/${name}.${format}`);
+  return save({ title: "Export for cutting", defaultPath: `${name}.${format}`, filters: [EXPORT_FILES[format]] });
+}
+
+/**
+ * Ask what to do with changes that were never saved, before the design is put
+ * away: save them, discard them, or cancel and keep working.
+ */
+export async function askAboutChanges(name: string): Promise<"save" | "discard" | "cancel"> {
+  const text = `"${name}" has changes that are not saved.`;
+  if (!inApp) {
+    // A browser has only two-button questions, so ask twice.
+    if (window.confirm(`${text} Save them?`)) return "save";
+    return window.confirm("Discard the changes?") ? "discard" : "cancel";
+  }
+  const buttons = { yes: "Save", no: "Discard changes", cancel: "Cancel" };
+  const answer = await message(text, { title: "Unsaved changes", kind: "warning", buttons });
+  return answer === buttons.yes ? "save" : answer === buttons.no ? "discard" : "cancel";
 }
