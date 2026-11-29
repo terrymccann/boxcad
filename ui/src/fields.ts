@@ -21,7 +21,7 @@ export function numberField(label: string) {
   unit.className = "field-unit";
   box.append(input, unit);
   row.append(name, box);
-  return { row, input, unit };
+  return { row, input, unit, label: name };
 }
 
 /** A label with a value that cannot be edited here. */

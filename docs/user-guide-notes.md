@@ -33,6 +33,13 @@ joint by default. The panel that ends there grows tabs one material thickness
 long; the other loses notches to match and keeps the corner itself. Fingers aim
 for three thicknesses wide, and there is always an odd number of them.
 
+Where a panel's edge ends against the face of another, away from its edges, the
+joint is tab and slot: the ending panel grows the same tabs, and they go through
+slots cut in the other panel's face. A divider standing in a box gets these into
+the floor and into both walls it touches. Slots take the joint clearance on all
+four sides. A panel standing less than one thickness from the other's edge is
+too close for slots, and is butt-jointed with that reason.
+
 The Joint tool changes one joint at a time: finger or glued butt, a finger
 width to aim for, or an exact count. An exact count wins over a width. Pressing
 Finger again hands both back to the app.

@@ -65,3 +65,22 @@ pub fn open_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64) -> Res
     history.end_stroke();
     Ok(history)
 }
+
+/// The same box with `dividers` panels standing across it, evenly spaced from
+/// front to back, each three quarters of the walls' height. They are drawn
+/// the way a user would place them: touching the floor and both side walls.
+pub fn divided_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64, dividers: u32) -> Result<History, String> {
+    let mut history = open_box(shape, thickness, kerf)?;
+    let outside = crate::rect::Rect::spanning(shape.a, shape.b);
+    let inside = outside.length() - 2.0 * thickness;
+    let rise = (shape.height - thickness) * 0.75;
+    for i in 1..=dividers {
+        // The middle of each divider sits at an even share of the inside length.
+        let middle = outside.min[1] + thickness + inside * f64::from(i) / f64::from(dividers + 1);
+        let plane = Plane::facing_front(middle + thickness / 2.0);
+        let (a, b) = ([outside.min[0] + thickness, thickness], [outside.max[0] - thickness, thickness + rise]);
+        history.add_panel_on(plane, a, b).map_err(|e| e.to_string())?;
+        history.end_stroke();
+    }
+    Ok(history)
+}

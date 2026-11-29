@@ -39,6 +39,7 @@ export class JointCard {
     kindRow.setAttribute("role", "group");
     kindRow.setAttribute("aria-label", "Kind of joint");
     for (const [kind, label] of [["finger", "Finger"], ["butt", "Butt, glued"]] as const) {
+      // The jointed choice is named for the joint in hand when the card is filled.
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
@@ -67,12 +68,18 @@ export class JointCard {
     if (!joint) return;
     this.between.value.textContent = `${joint.names[0]}, ${joint.names[1]}`;
     this.length.value.textContent = formatLength(joint.length, this.units);
-    for (const [kind, button] of this.kinds) button.setAttribute("aria-pressed", String(kind === joint.kind));
-    const fingers = joint.kind === "finger";
-    this.width.row.hidden = this.count.row.hidden = !fingers;
+    // Asked to be jointed, a corner gets fingers and a tee gets tabs through slots.
+    const tee = joint.meeting === "tee";
+    this.kinds.get("finger")!.textContent = tee ? "Tab and slot" : "Finger";
+    for (const [kind, button] of this.kinds) button.setAttribute("aria-pressed", String((kind === "butt") === (joint.kind === "butt")));
+    const jointed = joint.kind !== "butt";
+    this.width.row.hidden = this.count.row.hidden = !jointed;
+    this.width.label.textContent = tee ? "Tab width" : "Finger width";
+    this.count.label.textContent = tee ? "Tabs" : "Fingers";
     this.width.input.value = formatLength(joint.finger_width, this.units, false);
     this.width.unit.textContent = this.units;
-    this.count.input.value = String(joint.finger_count);
+    // Fingers are counted across both panels; tabs are every second one of those.
+    this.count.input.value = String(tee ? (joint.finger_count - 1) / 2 : joint.finger_count);
     this.count.unit.textContent = "";
     this.note.textContent = joint.problem ?? "";
     this.note.hidden = !joint.problem;
@@ -91,7 +98,7 @@ export class JointCard {
       b.className = "card-button";
       b.textContent = label;
       // A joint made butt only because it could not be cut was still asked for as fingers.
-      const kind = joint.problem ? "finger" : joint.kind;
+      const kind = joint.problem || joint.kind !== "butt" ? "finger" : "butt";
       const pairs = others.map((j) => j.panels);
       b.addEventListener("click", () => void this.frame.run(() => this.actions.setMany(pairs, kind, joint.asked_width, joint.asked_count)));
       return b;
@@ -108,14 +115,15 @@ export class JointCard {
 
   private commitWidth() {
     const width = parseLength(this.width.input.value, this.units);
-    if (width === null) this.frame.fail("Finger width must be a number");
+    if (width === null) this.frame.fail(`${this.joint?.meeting === "tee" ? "Tab" : "Finger"} width must be a number`);
     else this.send("finger", width, null);
   }
 
   private commitCount() {
     const text = this.count.input.value.trim();
-    if (!/^\d+$/.test(text)) this.frame.fail("Fingers must be a whole number");
-    else this.send("finger", null, Number(text));
+    const tee = this.joint?.meeting === "tee";
+    if (!/^\d+$/.test(text)) this.frame.fail(`${tee ? "Tabs" : "Fingers"} must be a whole number`);
+    else this.send("finger", null, tee ? 2 * Number(text) + 1 : Number(text));
   }
 
   private send(kind: "finger" | "butt", width: number | null, count: number | null) {
