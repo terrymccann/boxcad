@@ -13,7 +13,8 @@
 
 use crate::edit::{Edit, Item};
 use crate::id::PanelId;
-use crate::model::{Attachment, Document, Panel, Plane, Sketch, ThicknessSide};
+use crate::joints::solid_of;
+use crate::model::{Along, Attachment, Document, Panel, Plane, Sketch, Span, ThicknessSide};
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 
 /// Why the walls could not follow their floor.
@@ -21,6 +22,8 @@ use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 pub enum AttachError {
     #[error("The floor would be too small for its walls")]
     FloorTooSmall,
+    #[error("There would be no room left for a divider")]
+    NoRoomForDivider,
 }
 
 /// A floor an attachment can work with: a rectangle lying level, drawn with
@@ -100,9 +103,31 @@ pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> 
     })
 }
 
-/// The edits that put every attached wall back where its floor says it
-/// belongs. Each wall keeps its height. Empty when nothing is out of place.
+/// The edits that put every attached wall and divider back where it belongs.
+/// Each keeps its height. Empty when nothing is out of place.
+///
+/// Walls follow their floor, dividers follow the walls they run between, and a
+/// divider may run between other dividers, so the rules are applied until
+/// nothing more moves.
 pub fn settle(document: &Document) -> Result<Vec<Edit>, AttachError> {
+    let mut settled = document.clone();
+    let mut all = Vec::new();
+    // Each pass settles at least one more link of the longest chain.
+    for _ in 0..=document.spans.len() + 1 {
+        let edits = settle_once(&settled)?;
+        if edits.is_empty() {
+            break;
+        }
+        for edit in &edits {
+            // These only replace sketches and panels that are there.
+            settled.apply(edit.clone()).map_err(|_| AttachError::FloorTooSmall)?;
+        }
+        all.extend(edits);
+    }
+    Ok(all)
+}
+
+fn settle_once(document: &Document) -> Result<Vec<Edit>, AttachError> {
     let mut edits = Vec::new();
     for attachment in &document.attachments {
         let Some(panel) = document.panel(attachment.panel) else { continue };
@@ -119,7 +144,98 @@ pub fn settle(document: &Document) -> Result<Vec<Edit>, AttachError> {
             edits.push(Edit::Replace(Item::Panel(Panel { thickness_side: side, ..panel.clone() })));
         }
     }
+    for span in &document.spans {
+        let Some(panel) = document.panel(span.panel) else { continue };
+        let Some(sketch) = document.sketch(panel.sketch) else { continue };
+        let Some(now) = rect_of(sketch) else { continue };
+        let Some(room) = room_between(document, span.between, span.panel) else { continue };
+        let Some(thickness) = document.material(panel.material).map(|m| m.thickness) else { continue };
+        if room.far - room.near <= 0.0 || room.to - room.from < thickness {
+            return Err(AttachError::NoRoomForDivider);
+        }
+        let (plane, rect) = room.divider_place(span.at, thickness, now.length());
+        if let Some(moved) = placed(sketch, plane, rect) {
+            edits.push(Edit::Replace(Item::Sketch(moved)));
+        }
+        if panel.thickness_side != ThicknessSide::Positive {
+            edits.push(Edit::Replace(Item::Panel(Panel { thickness_side: ThicknessSide::Positive, ..panel.clone() })));
+        }
+    }
     Ok(edits)
+}
+
+/// The space between two panels that face each other, which a divider can
+/// stand across.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Room {
+    /// The world axis a divider's thickness runs along: 0 for X, 1 for Y.
+    pub across: usize,
+    /// The inner faces of the two panels, along the other level axis.
+    pub near: f64,
+    pub far: f64,
+    /// Where the clear space starts and ends along `across`.
+    pub from: f64,
+    pub to: f64,
+    /// The height a divider stands on, and the height the lower panel reaches.
+    pub foot: f64,
+    pub top: f64,
+}
+
+impl Room {
+    /// Where a divider's nearer face is, given its place and thickness. It is
+    /// kept inside the room.
+    pub fn face(&self, at: Along, thickness: f64) -> f64 {
+        let face = match at {
+            Along::Offset(distance) => self.from + distance,
+            Along::Share(share) => self.from + share * (self.to - self.from) - thickness / 2.0,
+        };
+        face.clamp(self.from, (self.to - thickness).max(self.from))
+    }
+
+    /// The plane and outline of a divider `height` high standing in the room.
+    fn divider_place(&self, at: Along, thickness: f64, height: f64) -> (Plane, Rect) {
+        let face = self.face(at, thickness);
+        let rect = Rect { min: [self.near, self.foot], max: [self.far, self.foot + height] };
+        // Either way the panel thickens toward the far end of the room from `face`.
+        if self.across == 1 { (Plane::facing_front(face + thickness), rect) } else { (Plane::facing_side(face), rect) }
+    }
+}
+
+/// The room between two upright panels that face each other. `except` is the
+/// divider being placed, which does not count as part of the room's edges.
+pub fn room_between(document: &Document, between: [PanelId; 2], except: PanelId) -> Option<Room> {
+    let (a, b) = (solid_of(document, between[0])?, solid_of(document, between[1])?);
+    if a.normal != b.normal || a.normal == 2 {
+        return None;
+    }
+    let (n, across) = (a.normal, 1 - a.normal);
+    let (a, b) = if a.lo[n] <= b.lo[n] { (a, b) } else { (b, a) };
+    let (near, far) = (a.hi[n], b.lo[n]);
+    let (mut from, mut to) = (a.lo[across].max(b.lo[across]), a.hi[across].min(b.hi[across]));
+    let (foot, top) = (a.lo[2].max(b.lo[2]), a.hi[2].min(b.hi[2]));
+    // A wall standing across either end of the room takes its own thickness out of it.
+    for other in &document.panels {
+        if other.id == except || between.contains(&other.id) || document.spans.iter().any(|s| s.panel == other.id) {
+            continue;
+        }
+        let Some(wall) = solid_of(document, other.id) else { continue };
+        let crosses = wall.normal == across && wall.lo[n] < far && wall.hi[n] > near && wall.lo[2] < top && wall.hi[2] > foot;
+        if !crosses {
+            continue;
+        }
+        if (wall.lo[across] - from).abs() <= 1e-6 {
+            from = wall.hi[across];
+        }
+        if (wall.hi[across] - to).abs() <= 1e-6 {
+            to = wall.lo[across];
+        }
+    }
+    Some(Room { across, near, far, from, to, foot, top })
+}
+
+/// The span that holds a panel between two others, if it is an attached divider.
+pub fn span_of(document: &Document, divider: PanelId) -> Option<&Span> {
+    document.spans.iter().find(|s| s.panel == divider)
 }
 
 /// A rectangular sketch redrawn on a plane as a rectangle, or `None` if it is

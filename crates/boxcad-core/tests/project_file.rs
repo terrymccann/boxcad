@@ -3,9 +3,9 @@
 
 use boxcad_core::file::{self, FileError};
 use boxcad_core::{
-    Attachment, AttachmentId, DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item, Joint, JointEnd, JointId, JointKind, Material,
+    Along, Attachment, AttachmentId, DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item, Joint, JointEnd, JointId, JointKind, Material,
     MaterialId, ModelError, Panel, PanelId, Parameter, ParameterId, ParameterUnit, Plane, Shape, SheetSize, Sketch,
-    SketchId, ThicknessSide,
+    SketchId, Span, ThicknessSide,
 };
 use serde_json::Value;
 
@@ -18,6 +18,8 @@ const V2_FIXTURE: &str = include_str!("fixtures/one-panel-v2.boxcad");
 const V3_FIXTURE: &str = include_str!("fixtures/box-v3.boxcad");
 /// A floor with walls raised on three of its edges, saved by version 4.
 const V4_FIXTURE: &str = include_str!("fixtures/walls-v4.boxcad");
+/// A box with two dividers, one kept at a distance and one at a share, saved by version 5.
+const V5_FIXTURE: &str = include_str!("fixtures/divided-v5.boxcad");
 
 /// A document that uses every kind of thing the model has, with numbers that
 /// are awkward to write as decimals.
@@ -89,6 +91,14 @@ fn busy_document() -> Document {
     };
 
     let held = Attachment { id: AttachmentId(id()), panel: lid.id, to: base.id, edge: sides[2] };
+    let shelf = Panel {
+        id: PanelId(id()),
+        name: "Shelf".into(),
+        sketch: outline_id,
+        material: birch.id,
+        thickness_side: ThicknessSide::Positive,
+    };
+    let span = Span { id: AttachmentId(id()), panel: shelf.id, between: [base.id, lid.id], at: Along::Share(1.0 / 3.0) };
 
     let width = Parameter { id: ParameterId(id()), name: "width".into(), value: 200.0, unit: ParameterUnit::Length };
     let tilt = Parameter { id: ParameterId(id()), name: "tilt".into(), value: 22.5, unit: ParameterUnit::Angle };
@@ -102,7 +112,9 @@ fn busy_document() -> Document {
         Edit::add(Item::Panel(base)),
         Edit::add(Item::Panel(lid)),
         Edit::add(Item::Joint(joint)),
+        Edit::add(Item::Panel(shelf)),
         Edit::add(Item::Attachment(held)),
+        Edit::add(Item::Span(span)),
         Edit::add(Item::Parameter(width)),
         Edit::add(Item::Parameter(tilt)),
         Edit::add(Item::Parameter(count)),
@@ -189,29 +201,38 @@ fn a_version_3_file_still_opens() {
 }
 
 #[test]
-fn the_file_layout_has_not_drifted_from_version_4() {
+fn a_version_4_file_still_opens() {
+    // Version 4 had walls attached to floors but no dividers held between panels.
+    assert!(!V4_FIXTURE.contains("spans"));
+    let doc = file::from_json(V4_FIXTURE).unwrap();
+    assert!(doc.spans.is_empty());
+    assert_eq!((doc.panels.len(), doc.attachments.len(), doc.joints.len()), (4, 3, 1));
+    assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
+}
+
+#[test]
+fn the_file_layout_has_not_drifted_from_version_5() {
     // If this fails, the layout changed: raise file::VERSION, add a migration
     // step, and add a new fixture. Do not edit the old ones.
-    let doc = file::from_json(V4_FIXTURE).unwrap();
+    let doc = file::from_json(V5_FIXTURE).unwrap();
     let mut written: Value = serde_json::from_str(&file::to_json(&doc).unwrap()).unwrap();
-    let mut fixture: Value = serde_json::from_str(V4_FIXTURE).unwrap();
+    let mut fixture: Value = serde_json::from_str(V5_FIXTURE).unwrap();
     for file in [&mut written, &mut fixture] {
         file.as_object_mut().unwrap().remove("app_version");
     }
     assert_eq!(written, fixture);
-    assert_eq!(file::VERSION, 4);
-    // The fixture holds a floor with three walls attached to it and one joint the user changed.
-    assert_eq!(doc.panels.len(), 4);
-    assert_eq!(doc.attachments.len(), 3);
-    assert!(doc.attachments.iter().all(|a| a.to == doc.panels[0].id));
-    assert_eq!(doc.joints.len(), 1);
+    assert_eq!(file::VERSION, 5);
+    // The fixture holds a box and two dividers, each kept in place a different way.
+    assert_eq!((doc.panels.len(), doc.attachments.len()), (7, 4));
+    let places: Vec<Along> = doc.spans.iter().map(|s| s.at).collect();
+    assert_eq!(places, [Along::Offset(20.0), Along::Share(0.5)]);
 }
 
 #[test]
 fn a_file_from_a_newer_app_is_refused_with_a_clear_message() {
-    let newer = V4_FIXTURE.replacen("\"version\": 4", "\"version\": 5", 1);
+    let newer = V5_FIXTURE.replacen("\"version\": 5", "\"version\": 6", 1);
     let problem = file::from_json(&newer).unwrap_err();
-    assert!(matches!(problem, FileError::NewerVersion { found: 5, supported: 4 }));
+    assert!(matches!(problem, FileError::NewerVersion { found: 6, supported: 5 }));
     assert!(problem.to_string().contains("Update Box CAD"));
 }
 

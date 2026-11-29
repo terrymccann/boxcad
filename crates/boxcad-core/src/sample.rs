@@ -66,20 +66,22 @@ pub fn open_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64) -> Res
     Ok(history)
 }
 
-/// The same box with `dividers` panels standing across it, evenly spaced from
-/// front to back, each three quarters of the walls' height. They are drawn
-/// the way a user would place them: touching the floor and both side walls.
+/// The same box with `dividers` standing across it, evenly spaced from front
+/// to back, each three quarters of the walls' height. They are placed the way
+/// the Divider tool places them: pressed on the left wall, and held between
+/// the left and right walls.
 pub fn divided_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64, dividers: u32) -> Result<History, String> {
     let mut history = open_box(shape, thickness, kerf)?;
     let outside = crate::rect::Rect::spanning(shape.a, shape.b);
     let inside = outside.length() - 2.0 * thickness;
     let rise = (shape.height - thickness) * 0.75;
+    let left_wall = history.document().panels[3].id;
     for i in 1..=dividers {
         // The middle of each divider sits at an even share of the inside length.
         let middle = outside.min[1] + thickness + inside * f64::from(i) / f64::from(dividers + 1);
-        let plane = Plane::facing_front(middle + thickness / 2.0);
-        let (a, b) = ([outside.min[0] + thickness, thickness], [outside.max[0] - thickness, thickness + rise]);
-        history.add_panel_on(plane, a, b).map_err(|e| e.to_string())?;
+        let pressed = [outside.min[0] + thickness, middle, thickness + rise / 2.0];
+        let divider = history.add_divider(left_wall, pressed).map_err(|e| e.to_string())?;
+        history.set_panel_size(divider, 1.0, rise).map_err(|e| e.to_string())?;
         history.end_stroke();
     }
     Ok(history)

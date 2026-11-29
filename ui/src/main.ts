@@ -12,7 +12,7 @@ import { PanelCard } from "./panel-card";
 import { PanelToolCard } from "./panel-tool-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { BoxTool, JointTool, MoveTool, PanelTool, PushPullTool, WallsTool, type Sits, type ToolHost } from "./tools";
+import { BoxTool, DividerTool, JointTool, MoveTool, PanelTool, PushPullTool, WallsTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { WallsToolCard } from "./walls-tool-card";
@@ -176,6 +176,7 @@ const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
   box: { tool: boxTool, hint: boxHint },
   floor: { tool: new PanelTool(toolHost, true), hint: () => "Drag on the ground to draw a floor" },
   walls: { tool: wallsTool, hint: wallsHint },
+  divider: { tool: new DividerTool(toolHost), hint: () => "Press a wall and drag along it to place a divider" },
   panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
   "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
 };
@@ -405,6 +406,7 @@ const jointCard = new JointCard(workspace, {
 });
 const panelCard = new PanelCard(workspace, {
   setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
+  setDividerPlace: (id, distance, keepShare) => change(api.setDividerPlace(id, distance, keepShare)),
   delete: (id) => change(api.deletePanel(id)),
   closed: () => {
     if (selected !== null) select(null);

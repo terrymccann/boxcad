@@ -33,8 +33,8 @@ pub use scene::{EdgeView, PanelView, Scene, scene};
 pub use session::{App, AppSnapshot, Request, Snapshot};
 pub use id::{AttachmentId, EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
 pub use model::{
-    Attachment, DisplayUnits, Document, Entity, Grain, Joint, JointEnd, JointKind, Material, ModelError, Panel, Parameter,
-    ParameterUnit,
+    Along, Attachment, DisplayUnits, Document, Entity, Grain, Joint, JointEnd, JointKind, Material, ModelError, Panel, Parameter,
+    ParameterUnit, Span,
     Plane, Shape, SheetSize, Sketch, ThicknessSide,
 };
 

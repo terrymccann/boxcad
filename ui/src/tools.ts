@@ -413,8 +413,10 @@ export interface Moving {
 
 /** A snap in a few words, such as "Against Left wall". */
 export function describeSnap(snap: Snap): string {
+  if (snap.alignment === "even") return `${snap.name} of the way across`;
   const words = { touching: "Against", flush: "Level with", centered: "Centered on", inset: "One thickness in from" };
-  return `${words[snap.alignment]} ${snap.name}`;
+  // A divider centered in its space is centered on nothing with a name.
+  return snap.name ? `${words[snap.alignment]} ${snap.name}` : "Centered";
 }
 
 /** How near, in pixels, a dragged panel must come to something to snap to it. */
@@ -710,5 +712,84 @@ export class WallsTool implements ViewTool {
 
   private thickness(): number {
     return this.host.snapshot().materials[0]?.thickness ?? 0;
+  }
+}
+
+/** Which end of its space a divider's distance is measured from, in words. */
+export function dividerEnd(across: number): string {
+  return across === 1 ? "from the front" : "from the left";
+}
+
+/**
+ * Create ▸ Divider: press a wall and a divider stands there, reaching across
+ * to the wall facing it. Keep dragging to slide it along. Each divider is one
+ * undo step, and the tool stays in hand for the next.
+ */
+export class DividerTool implements ViewTool {
+  cursor = "crosshair";
+  private stream: Stream;
+  private drag: { plane: Plane; at: Vec3; divider: number | null } | null = null;
+
+  constructor(private host: ToolHost) {
+    this.stream = new Stream(host.problem);
+  }
+
+  down(e: PointerEvent): boolean {
+    const view = this.host.viewport;
+    const hit = view.hitAt(e);
+    const wall = hit && this.host.snapshot().scene.panels.find((p) => p.id === hit.panel);
+    // Only a panel standing upright can have a divider stood against it.
+    if (!hit || !wall || Math.abs(wall.normal[2]) > 0.5) return false;
+    const drag = { plane: { origin: [0, 0, hit.point[2]], x_axis: [1, 0, 0], y_axis: [0, 1, 0] } as Plane, at: hit.point, divider: null as number | null };
+    this.drag = drag;
+    this.stream.send(async () => {
+      const made = await api.addDivider(hit.panel, hit.point);
+      drag.divider = made.scene.panels[made.scene.panels.length - 1].id;
+      this.host.show(made);
+      this.tell(made, drag.divider, e);
+    });
+    return true;
+  }
+
+  move(e: PointerEvent) {
+    const drag = this.drag;
+    const point = drag && this.host.viewport.planePoint(e, drag.plane);
+    if (!drag || !point) return;
+    const reach = SNAP_REACH * this.host.viewport.mmPerPixel(drag.at);
+    this.stream.send(async () => {
+      const divider = drag.divider;
+      const now = this.host.snapshot().scene.panels.find((p) => p.id === divider);
+      if (divider === null || !now?.divides) return;
+      const at = snap(point, this.host.snapshot().display_units)[now.divides.across];
+      const snapshot = await api.setDividerAt(divider, at, reach);
+      this.host.show(snapshot);
+      this.tell(snapshot, divider, e);
+    });
+  }
+
+  up() {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      this.host.tag(null);
+      if (drag?.divider != null) this.host.show(await api.endStroke());
+    });
+  }
+
+  cancel() {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      this.host.tag(null);
+      if (drag?.divider != null) this.host.show(await api.cancelStroke());
+    });
+  }
+
+  /** Say beside the pointer where the divider is, and what it snapped to. */
+  private tell(snapshot: Snapshot, divider: number, e: PointerEvent) {
+    const place = snapshot.scene.panels.find((p) => p.id === divider)?.divides;
+    if (!place) return;
+    const where = `${formatLength(place.distance, snapshot.display_units)} ${dividerEnd(place.across)}`;
+    this.host.tag([where, ...snapshot.snaps.map(describeSnap)].join(" · "), e);
   }
 }

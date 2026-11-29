@@ -101,6 +101,27 @@ the same outside.
 Deleting a floor frees its walls. A copy of a wall is free from the start.
 Boxes saved before this was built open as five separate panels.
 
+## Dividers
+
+The Divider tool stands a divider against the wall that is pressed, reaching
+across to the nearest panel that faces it. That can be the opposite wall or
+another divider, so a short divider can run from a wall to a divider, or
+between two dividers. Dragging on slides it along the wall before it is let go.
+
+A divider holds on to the two panels it runs between. It stays as long as the
+gap between them, stands as low as they do, and keeps its place along them.
+When the box changes size it keeps one of two things, shown in its card: its
+distance from the front or the left, or its share of the space. Sliding it to
+the middle, or to a third, quarter, fifth or sixth, snaps and keeps the share;
+anywhere else keeps the distance. Either can be chosen in the card afterwards,
+and the distance can be typed.
+
+A divider can only slide along its walls and change height at its top edge.
+Deleting either panel it runs between frees it where it stands. A copy of a
+divider is held between the same two panels.
+
+Dividers that cross are not jointed to each other yet.
+
 ## Names for sizes
 
 A panel or a sheet has a thickness, a width and a length. Height is only used
