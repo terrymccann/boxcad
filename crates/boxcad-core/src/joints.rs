@@ -97,6 +97,22 @@ pub fn space_of(document: &Document, panel: PanelId) -> Option<([f64; 3], [f64; 
     slab(document, panel).map(|s| (s.lo, s.hi))
 }
 
+/// The space a panel fills, the world axis its thickness runs along, and how
+/// thick it is, if it is a rectangle squared up with the world's axes.
+pub fn solid_of(document: &Document, panel: PanelId) -> Option<Solid> {
+    slab(document, panel).map(|s| Solid { lo: s.lo, hi: s.hi, normal: s.normal, thickness: s.thickness })
+}
+
+/// A panel as a block of material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Solid {
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    /// 0, 1 or 2: the world axis its thickness runs along.
+    pub normal: usize,
+    pub thickness: f64,
+}
+
 /// A rectangular panel squared up with the world's axes: the space it fills
 /// and how its own x and y run.
 struct Slab {

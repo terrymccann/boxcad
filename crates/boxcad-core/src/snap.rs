@@ -19,6 +19,9 @@ pub enum Alignment {
     /// One material thickness in from the other's face: where a panel sits
     /// when a wall of the same material stands between them.
     Inset,
+    /// An even share of the way across the space a divider stands in, such as
+    /// one third. The snap's name is the share, as "1/3".
+    Even,
 }
 
 /// One way a moved panel was snapped.

@@ -32,6 +32,21 @@ pub struct StandsOn {
     pub edge: EntityId,
 }
 
+/// Where a divider stands in the space it divides.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Divides {
+    /// The two panels it runs between.
+    pub between: [PanelId; 2],
+    /// 0 or 1: the world axis it faces along, X or Y.
+    pub across: usize,
+    /// How far its nearer face is from the start of the space, and how wide the space is.
+    pub distance: f64,
+    pub room: f64,
+    /// Whether it keeps its share of the space when the space changes size,
+    /// rather than its distance from the start.
+    pub keeps_share: bool,
+}
+
 /// One panel, ready to draw.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PanelView {
@@ -61,6 +76,8 @@ pub struct PanelView {
     pub edges: Vec<EdgeView>,
     /// The floor edge this panel stands on and follows, if it is a wall attached to a floor.
     pub stands_on: Option<StandsOn>,
+    /// Where this panel stands between two others, if it is a divider held between them.
+    pub divides: Option<Divides>,
     /// Why the panel cannot be drawn, if it cannot. The outline is then empty.
     pub problem: Option<String>,
 }
@@ -114,6 +131,16 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
                 rectangular: crate::rect::rect_of(sketch).is_some(),
                 edges,
                 stands_on: crate::attach::attachment_of(document, panel.id).map(|a| StandsOn { panel: a.to, edge: a.edge }),
+                divides: crate::attach::span_of(document, panel.id).and_then(|span| {
+                    let room = crate::attach::room_between(document, span.between, panel.id)?;
+                    Some(Divides {
+                        between: span.between,
+                        across: room.across,
+                        distance: room.face(span.at, material.thickness) - room.from,
+                        room: room.to - room.from,
+                        keeps_share: matches!(span.at, crate::model::Along::Share(_)),
+                    })
+                }),
                 problem,
             })
         })

@@ -33,7 +33,7 @@ const GROUPS: Group[] = [
       soon("polygon-box", "Polygon box", "polygonBox"),
       ready("floor", "Floor", "floor"),
       ready("walls", "Walls", "walls"),
-      soon("divider", "Divider", "divider"),
+      ready("divider", "Divider", "divider"),
       ready("panel", "Panel", "panel"),
       soon("lid", "Lid", "lid"),
     ],

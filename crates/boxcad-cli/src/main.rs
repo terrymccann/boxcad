@@ -242,6 +242,15 @@ fn info(path: &Path) -> Outcome {
         let name = |id| doc.panel(id).map_or("?", |p| p.name.as_str());
         println!("    {} on {}", name(a.panel), name(a.to));
     }
+    println!("  dividers held between two panels: {}", doc.spans.len());
+    for span in &doc.spans {
+        let name = |id| doc.panel(id).map_or("?", |p| p.name.as_str());
+        let place = match span.at {
+            boxcad_core::Along::Offset(distance) => format!("{distance} mm in"),
+            boxcad_core::Along::Share(share) => format!("{:.0}% of the way across", share * 100.0),
+        };
+        println!("    {} between {} and {}, {place}", name(span.panel), name(span.between[0]), name(span.between[1]));
+    }
     println!("  joints: {}", scene.joints.len());
     for j in &scene.joints {
         let made = match j.kind {

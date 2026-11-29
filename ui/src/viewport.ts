@@ -466,7 +466,13 @@ export class Viewport {
   private buildPanel(panel: PanelView): THREE.Object3D {
     const shape = new THREE.Shape(panel.outline.map(([x, y]) => new THREE.Vector2(x, y)));
     for (const hole of panel.holes) {
-      shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, y))));
+      // A slot often starts at exactly the height of a tab on the panel's edge,
+      // and filling a shape whose hole lines up with its outline that exactly
+      // goes wrong. Drawing each hole a thousandth of a millimeter small
+      // avoids it. This is for display only: the cut paths are the core's.
+      const middle = hole.reduce((sum, [x, y]) => [sum[0] + x / hole.length, sum[1] + y / hole.length], [0, 0]);
+      const inward = (v: number, m: number) => v + Math.sign(m - v) * 1e-3;
+      shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(inward(x, middle[0]), inward(y, middle[1])))));
     }
     const solid = new THREE.ExtrudeGeometry(shape, { depth: panel.thickness, bevelEnabled: false });
 

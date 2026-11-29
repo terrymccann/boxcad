@@ -9,15 +9,15 @@ use crate::flat::{Flat, flat, flat_of};
 use crate::history::History;
 use crate::id::{EntityId, JointId, MaterialId, PanelId, SketchId};
 use crate::license::{Date, LicenseStore, Standing};
-use crate::attach::{attachment_of, floor_for_wall, floor_redrawn, outward, side_of_attachment};
+use crate::attach::{attachment_of, floor_for_wall, floor_redrawn, outward, room_between, side_of_attachment, span_of};
 use crate::id::AttachmentId;
 use crate::model::{
-    Attachment, DisplayUnits, Document, Grain, Joint, JointEnd, JointKind, Material, Panel, Plane, SheetSize, Sketch,
+    Along, Attachment, DisplayUnits, Document, Grain, Joint, Span, JointEnd, JointKind, Material, Panel, Plane, SheetSize, Sketch,
     ThicknessSide,
 };
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 use crate::scene::{Scene, scene_of};
-use crate::snap::{Snap, snap_move};
+use crate::snap::{Alignment, Snap, snap_move};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -55,6 +55,14 @@ pub enum SessionError {
     NoSuchJoint,
     #[error("Move distance must be a number")]
     BadMove,
+    #[error("Press an upright panel to stand a divider against it")]
+    NotAWall,
+    #[error("There is no panel facing that one for a divider to reach")]
+    NothingOpposite,
+    #[error("That panel is not a divider held between two others")]
+    NotADivider,
+    #[error("That would put the divider outside the space it divides")]
+    DividerOutside,
     #[error("Walls can only be raised on a rectangular panel lying flat")]
     NotAFloor,
     #[error("That floor already has a wall on every edge chosen")]
@@ -147,6 +155,24 @@ pub enum Request {
     AddWalls { floor: PanelId, edges: Vec<EntityId>, height: f64 },
     /// Give walls that stand on a floor a new box height.
     SetWallsHeight { panels: Vec<PanelId>, height: f64, in_drag: bool },
+    /// Stand a divider against an upright panel, reaching across to the panel
+    /// that faces it. `point` is where on the first panel it was pressed: the
+    /// divider starts there, on that side. This begins a drag.
+    AddDivider { from: PanelId, point: [f64; 3] },
+    /// Slide a divider along the panels it runs between, so that its middle is
+    /// at `at` on the world axis it faces along. With `snap`, a reach in
+    /// millimeters, it settles on the middle or an even share if one is within reach.
+    SetDividerAt {
+        id: PanelId,
+        at: f64,
+        #[serde(default)]
+        snap: Option<f64>,
+        in_drag: bool,
+    },
+    /// Put a divider's nearer face `distance` from the start of its space,
+    /// and choose whether it keeps that distance or its share of the space
+    /// when the space changes size.
+    SetDividerPlace { id: PanelId, distance: f64, keep_share: bool },
     SetPanelRect { id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool },
     SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
@@ -329,10 +355,17 @@ impl History {
             Request::AddFloor { a, b } => self.add_floor(a, b).map(|_| ()),
             Request::AddWalls { floor, edges, height } => self.add_walls(floor, &edges, height).map(|_| ()),
             Request::SetWallsHeight { panels, height, in_drag } => self.set_walls_height(&panels, height, in_drag),
+            Request::AddDivider { from, point } => self.add_divider(from, point).map(|_| ()),
+            Request::SetDividerAt { id, at, snap, in_drag } => self.set_divider_at(id, at, snap, in_drag).map(|found| snaps = found),
+            Request::SetDividerPlace { id, distance, keep_share } => self.set_divider_place(id, distance, keep_share),
             Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
+            // A divider held between two panels can only slide along them.
+            Request::MovePanel { id, by, snap, in_drag } if span_of(self.document(), id).is_some() => {
+                self.slide_divider(id, by, snap, in_drag).map(|found| snaps = found)
+            }
             Request::MovePanel { id, by, snap, in_drag } => {
                 let by = match snap {
                     // Only sideways moves snap; a typed distance is taken as given.
@@ -615,6 +648,153 @@ impl History {
         Ok(self.commit("Change wall height", in_drag.then_some(key), Edit::Group(edits))?)
     }
 
+    /// Stand a divider against an upright panel, reaching across to the
+    /// nearest panel that faces it. `point` is where the first panel was
+    /// pressed: the divider starts there, on the side that was pressed if
+    /// there is something facing it on that side. It is as high as the lower
+    /// of the two panels, and holds on to both. This begins a drag.
+    pub fn add_divider(&mut self, from: PanelId, point: [f64; 3]) -> Result<PanelId, SessionError> {
+        let document = self.document();
+        let pressed = document.panel(from).ok_or(SessionError::NoSuchPanel)?;
+        let wall = crate::joints::solid_of(document, from).ok_or(SessionError::NotAWall)?;
+        if wall.normal == 2 || !point.iter().all(|v| v.is_finite()) {
+            return Err(SessionError::NotAWall);
+        }
+        let (n, across) = (wall.normal, 1 - wall.normal);
+        // Panels that face the pressed one, with the pressed point between their ends.
+        let facing = document.panels.iter().filter(|p| p.id != from).filter_map(|p| {
+            let other = crate::joints::solid_of(document, p.id)?;
+            let level = other.lo[2] < wall.hi[2] && other.hi[2] > wall.lo[2];
+            let beside = other.lo[across] <= point[across] && point[across] <= other.hi[across];
+            (other.normal == n && level && beside).then_some((p.id, other))
+        });
+        // The nearest on each side; the pressed face's side is tried first.
+        let mut behind: Option<(PanelId, f64)> = None;
+        let mut ahead: Option<(PanelId, f64)> = None;
+        for (id, other) in facing {
+            if other.lo[n] >= wall.hi[n] - 1e-6 {
+                let gap = other.lo[n] - wall.hi[n];
+                if ahead.is_none_or(|(_, g)| gap < g) {
+                    ahead = Some((id, gap));
+                }
+            } else if other.hi[n] <= wall.lo[n] + 1e-6 {
+                let gap = wall.lo[n] - other.hi[n];
+                if behind.is_none_or(|(_, g)| gap < g) {
+                    behind = Some((id, gap));
+                }
+            }
+        }
+        let front_pressed = point[n] >= (wall.lo[n] + wall.hi[n]) / 2.0;
+        let (first, second) = if front_pressed { (ahead, behind) } else { (behind, ahead) };
+        let (opposite, _) = first.or(second).ok_or(SessionError::NothingOpposite)?;
+
+        let material = pressed.material;
+        let thickness = document.material(material).ok_or(SessionError::NoMaterial)?.thickness;
+        let name = self.fresh_name("Divider");
+        let divider = PanelId(self.allocate_id());
+        let room = room_between(self.document(), [from, opposite], divider).ok_or(SessionError::NothingOpposite)?;
+        let rise = room.top - room.foot;
+        if rise <= 0.0 || room.far - room.near <= 0.0 || room.to - room.from < thickness {
+            return Err(EditError::from(crate::attach::AttachError::NoRoomForDivider).into());
+        }
+        let offset = (point[across] - thickness / 2.0 - room.from).clamp(0.0, room.to - room.from - thickness);
+
+        let sketch_id = SketchId(self.allocate_id());
+        let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
+        // Drawn anywhere at the right height; its span then puts it in place.
+        let drawn = Sketch::rectangle(sketch_id, format!("{name} outline"), Plane::facing_front(0.0), [0.0, 0.0], 1.0, rise, sides);
+        let panel = Panel { id: divider, name, sketch: sketch_id, material, thickness_side: ThicknessSide::Positive };
+        let span = Span { id: AttachmentId(self.allocate_id()), panel: divider, between: [from, opposite], at: Along::Offset(offset) };
+        self.end_stroke();
+        let edits = vec![Edit::add(Item::Sketch(drawn)), Edit::add(Item::Panel(panel)), Edit::add(Item::Span(span))];
+        self.commit("Add divider", Some(ItemId::Sketch(sketch_id)), Edit::Group(edits))?;
+        Ok(divider)
+    }
+
+    /// Slide a divider so that its middle is at `at` on the world axis it
+    /// faces along. With a `reach`, it settles on the middle of its space or
+    /// an even share of it, if one is within reach, and keeps that share from
+    /// then on; otherwise it keeps its distance from the start of the space.
+    /// Returns what it snapped to.
+    pub fn set_divider_at(&mut self, id: PanelId, at: f64, reach: Option<f64>, in_drag: bool) -> Result<Vec<Snap>, SessionError> {
+        let document = self.document();
+        let span = *span_of(document, id).ok_or(SessionError::NotADivider)?;
+        let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
+        let thickness = document.material(panel.material).ok_or(SessionError::NoMaterial)?.thickness;
+        let room = room_between(document, span.between, id).ok_or(SessionError::NotADivider)?;
+        if !at.is_finite() {
+            return Err(SessionError::BadMove);
+        }
+        let width = room.to - room.from;
+        let mut snaps = Vec::new();
+        let mut place = Along::Offset((at - thickness / 2.0 - room.from).clamp(0.0, (width - thickness).max(0.0)));
+        if let Some(reach) = reach.filter(|r| r.is_finite() && *r > 0.0) {
+            // Halves, thirds and so on up to sixths; the nearest wins, and the simplest of equals.
+            let mut best: Option<(f64, u32, u32)> = None;
+            for parts in 2..=6u32 {
+                for part in 1..parts {
+                    let off = (room.from + width * f64::from(part) / f64::from(parts) - at).abs();
+                    if off <= reach && best.is_none_or(|(o, ..)| off < o - 1e-9) {
+                        best = Some((off, part, parts));
+                    }
+                }
+            }
+            if let Some((_, part, parts)) = best {
+                place = Along::Share(f64::from(part) / f64::from(parts));
+                snaps.push(if (part, parts) == (1, 2) {
+                    // Centered in its space, which has no name of its own.
+                    Snap { axis: room.across, alignment: Alignment::Centered, panel: span.between[0], name: String::new() }
+                } else {
+                    Snap { axis: room.across, alignment: Alignment::Even, panel: span.between[0], name: format!("{part}/{parts}") }
+                });
+            }
+        }
+        self.place_divider(span, place, in_drag)?;
+        Ok(snaps)
+    }
+
+    /// Put a divider's nearer face `distance` from the start of its space,
+    /// and choose what it keeps when the space changes size: that distance,
+    /// or its share of the way across.
+    pub fn set_divider_place(&mut self, id: PanelId, distance: f64, keep_share: bool) -> Result<(), SessionError> {
+        let document = self.document();
+        let span = *span_of(document, id).ok_or(SessionError::NotADivider)?;
+        let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
+        let thickness = document.material(panel.material).ok_or(SessionError::NoMaterial)?.thickness;
+        let room = room_between(document, span.between, id).ok_or(SessionError::NotADivider)?;
+        let width = room.to - room.from;
+        if !distance.is_finite() || distance < 0.0 || distance > width - thickness {
+            return Err(SessionError::DividerOutside);
+        }
+        let place = if keep_share { Along::Share((distance + thickness / 2.0) / width) } else { Along::Offset(distance) };
+        self.place_divider(span, place, false)
+    }
+
+    fn place_divider(&mut self, span: Span, at: Along, in_drag: bool) -> Result<(), SessionError> {
+        if span.at == at {
+            return Ok(());
+        }
+        let sketch = self.document().panel(span.panel).ok_or(SessionError::NoSuchPanel)?.sketch;
+        let edit = Edit::Replace(Item::Span(Span { at, ..span }));
+        Ok(self.commit("Move divider", in_drag.then_some(ItemId::Sketch(sketch)), edit)?)
+    }
+
+    /// Move a divider by the part of `by` that runs along the panels it stands between.
+    fn slide_divider(&mut self, id: PanelId, by: [f64; 3], reach: Option<f64>, in_drag: bool) -> Result<Vec<Snap>, SessionError> {
+        if !by.iter().all(|v| v.is_finite()) {
+            return Err(SessionError::BadMove);
+        }
+        let document = self.document();
+        let span = span_of(document, id).ok_or(SessionError::NotADivider)?;
+        let room = room_between(document, span.between, id).ok_or(SessionError::NotADivider)?;
+        let solid = crate::joints::solid_of(document, id).ok_or(SessionError::NotADivider)?;
+        if by[room.across] == 0.0 {
+            return Ok(Vec::new());
+        }
+        let middle = (solid.lo[room.across] + solid.hi[room.across]) / 2.0;
+        self.set_divider_at(id, middle + by[room.across], reach, in_drag)
+    }
+
     /// Give a box a new outside shape. `panels` are its five panels as
     /// [`History::add_box`] returned them. Each keeps its id and its edges'
     /// ids. With `in_drag` set this is one moment of a drag.
@@ -700,6 +880,14 @@ impl History {
             return Ok(());
         }
         let key = ItemId::Sketch(sketch.id);
+        // A divider held between two panels can only change height, at its top edge.
+        let wanted = match span_of(document, id) {
+            Some(_) => Rect { min: now.min, max: [now.max[0], wanted.max[1].max(now.min[1] + SMALLEST_DRAGGED)] },
+            None => wanted,
+        };
+        if wanted == now {
+            return Ok(());
+        }
         let edit = match attachment_of(document, id) {
             // A wall on a floor changes through its floor.
             Some(attachment) => match self.through_floor(attachment, sketch, now, wanted, 0.0) {
@@ -832,6 +1020,9 @@ impl History {
         if by == [0.0; 3] {
             return Ok(());
         }
+        if span_of(self.document(), id).is_some() {
+            return self.slide_divider(id, by, None, in_drag).map(|_| ());
+        }
         let key = ItemId::Sketch(sketch.id);
         let edit = match attachment_of(self.document(), id) {
             // A wall on a floor can only go in or out, and takes the floor's edge with it.
@@ -884,11 +1075,13 @@ impl History {
         }
         let copy = Panel { id: PanelId(self.allocate_id()), name, sketch: outline.id, ..panel };
         let (copy_id, key) = (copy.id, ItemId::Sketch(outline.id));
-        self.apply_opening_stroke(
-            "Copy panel",
-            Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(copy))]),
-            key,
-        )?;
+        let mut edits = vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(copy))];
+        // A copy of a divider runs between the same two panels, and slides along them.
+        if let Some(span) = span_of(self.document(), id).copied() {
+            let id = AttachmentId(self.allocate_id());
+            edits.push(Edit::add(Item::Span(Span { id, panel: copy_id, ..span })));
+        }
+        self.apply_opening_stroke("Copy panel", Edit::Group(edits), key)?;
         Ok(copy_id)
     }
 
@@ -902,6 +1095,9 @@ impl History {
         // A deleted wall lets go of its floor; a deleted floor lets go of its walls, which stay.
         let held = self.document().attachments.iter().filter(|a| a.panel == id || a.to == id);
         edits.extend(held.map(|a| Edit::Remove(ItemId::Attachment(a.id))));
+        // A deleted divider lets go; so does a divider that ran to a deleted panel, and it stays.
+        let spans = self.document().spans.iter().filter(|s| s.panel == id || s.between.contains(&id));
+        edits.extend(spans.map(|s| Edit::Remove(ItemId::Span(s.id))));
         edits.push(Edit::Remove(ItemId::Panel(id)));
         if !self.document().panels.iter().any(|p| p.id != id && p.sketch == sketch) {
             edits.push(Edit::Remove(ItemId::Sketch(sketch)));
@@ -1814,6 +2010,191 @@ mod tests {
         assert_eq!(s.undo.as_deref(), Some("Raise walls"));
         assert!(h.cancel_stroke());
         assert_eq!(h.snapshot().scene.panels.len(), 1);
+    }
+
+    /// A 200 × 120 × 80 box in 3 mm material with one divider across it, pressed on the left wall 40 mm back.
+    fn divided() -> (History, [PanelId; 5], PanelId) {
+        let (mut h, ids) = held_box();
+        let divider = h.add_divider(ids[3], [3.0, 40.0, 30.0]).unwrap();
+        h.end_stroke();
+        (h, ids, divider)
+    }
+
+    #[test]
+    fn a_divider_reaches_from_the_pressed_wall_to_the_one_facing_it() {
+        let (h, ids, divider) = divided();
+        let view = named(&h, "Divider");
+        assert_eq!(view.id, divider);
+        // It runs between the side walls' inner faces, stands on the floor and is as high as the walls.
+        assert_eq!(view.size, [194.0, 77.0]);
+        assert_eq!((view.origin, view.normal), ([0.0, 41.5, 0.0], [0.0, -1.0, 0.0]));
+        assert_eq!(view.outline.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), 0.0, "its tabs reach the floor's underside");
+        let place = view.divides.unwrap();
+        assert_eq!((place.between, place.across, place.keeps_share), ([ids[3], ids[4]], 1, false));
+        // Its middle is where the wall was pressed: 40 mm back, so its face is 35.5 mm into a 114 mm space.
+        assert_eq!((place.distance, place.room), (35.5, 114.0));
+        // It is jointed into the floor and both walls with tabs and slots.
+        let scene = h.snapshot().scene;
+        let its: Vec<_> = scene.joints.iter().filter(|j| j.panels[0] == divider).collect();
+        assert_eq!(its.len(), 3);
+        assert!(its.iter().all(|j| j.kind == crate::joints::Made::TabSlot));
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Add divider"]);
+        assert!(h.snapshot().flat.warnings.is_empty());
+
+        // Pressing the front wall instead gives one running front to back.
+        let mut h = held_box().0;
+        let front = h.document().panels[1].id;
+        h.add_divider(front, [80.0, 3.0, 30.0]).unwrap();
+        let view = named(&h, "Divider");
+        assert_eq!((view.size, view.normal), ([114.0, 77.0], [1.0, 0.0, 0.0]));
+        assert_eq!(view.origin[0], 78.5);
+        // The space runs between the side walls' inner faces, not the box's outside.
+        assert_eq!((view.divides.unwrap().distance, view.divides.unwrap().room), (75.5, 194.0));
+    }
+
+    #[test]
+    fn a_divider_snaps_to_even_shares_and_then_keeps_its_share() {
+        let (mut h, ids, divider) = divided();
+        // Dragged to within reach of the middle of the box.
+        let snaps = h.set_divider_at(divider, 61.2, Some(2.0), true).unwrap();
+        assert_eq!((snaps.len(), snaps[0].alignment), (1, Alignment::Centered));
+        assert_eq!(named(&h, "Divider").origin[1], 61.5);
+        assert!(named(&h, "Divider").divides.unwrap().keeps_share);
+        // A third of the way back: 3 + 114 / 3 = 41.
+        let snaps = h.set_divider_at(divider, 40.0, Some(2.0), true).unwrap();
+        assert_eq!((snaps[0].alignment, snaps[0].name.as_str()), (Alignment::Even, "1/3"));
+        assert_eq!(named(&h, "Divider").origin[1], 42.5);
+        h.end_stroke();
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Add divider", "Move divider"]);
+
+        // The box grows from 120 to 180 long: the divider is still a third of the way back.
+        h.set_panel_size(ids[0], 200.0, 180.0).unwrap();
+        let view = named(&h, "Divider");
+        assert_eq!(view.origin[1], 3.0 + 174.0 / 3.0 + 1.5);
+        assert_eq!(view.size, [194.0, 77.0]);
+        // And wider: it gets longer to keep reaching both walls.
+        h.set_panel_size(ids[0], 260.0, 180.0).unwrap();
+        assert_eq!(named(&h, "Divider").size, [254.0, 77.0]);
+        assert_eq!(h.snapshot().scene.joints.iter().filter(|j| j.panels[0] == divider).count(), 3);
+
+        // Out of reach of any share, it keeps its distance instead.
+        let snaps = h.set_divider_at(divider, 50.0, Some(2.0), false).unwrap();
+        assert!(snaps.is_empty());
+        let place = named(&h, "Divider").divides.unwrap();
+        assert_eq!((place.distance, place.keeps_share), (45.5, false));
+        h.set_panel_size(ids[0], 260.0, 300.0).unwrap();
+        assert_eq!(named(&h, "Divider").divides.unwrap().distance, 45.5);
+    }
+
+    #[test]
+    fn a_divider_can_only_slide_and_change_height() {
+        let (mut h, _, divider) = divided();
+        // The Move tool: only the part along the walls counts, and it stops at the ends.
+        h.move_panel(divider, [50.0, 20.0, 9.0], false).unwrap();
+        assert_eq!(named(&h, "Divider").origin, [0.0, 61.5, 0.0]);
+        h.move_panel(divider, [50.0, 0.0, 9.0], false).unwrap();
+        assert_eq!(h.undo_labels().count(), 3, "a move across or up goes nowhere");
+        h.move_panel(divider, [0.0, 500.0, 0.0], false).unwrap();
+        assert_eq!(named(&h, "Divider").divides.unwrap().distance, 111.0);
+        h.undo();
+        // Its top edge sets its height; its ends and foot do not move.
+        let edges = named(&h, "Divider").edges;
+        h.move_panel_edge(divider, edges[2].id, [0.0, 43.0], false).unwrap();
+        assert_eq!(named(&h, "Divider").size, [194.0, 40.0]);
+        h.move_panel_edge(divider, edges[1].id, [150.0, 0.0], false).unwrap();
+        h.move_panel_edge(divider, edges[0].id, [0.0, 20.0], false).unwrap();
+        assert_eq!(named(&h, "Divider").size, [194.0, 40.0]);
+        h.set_panel_size(divider, 50.0, 55.0).unwrap();
+        assert_eq!(named(&h, "Divider").size, [194.0, 55.0]);
+
+        // A typed place, kept as a distance or as a share.
+        h.set_divider_place(divider, 40.0, false).unwrap();
+        assert_eq!(named(&h, "Divider").origin[1], 46.0);
+        h.set_divider_place(divider, 55.5, true).unwrap();
+        let place = named(&h, "Divider").divides.unwrap();
+        assert_eq!((place.distance, place.keeps_share), (55.5, true));
+        assert_eq!(h.set_divider_place(divider, 112.0, false).unwrap_err().to_string(), "That would put the divider outside the space it divides");
+        assert_eq!(h.set_divider_place(divider, -1.0, false).unwrap_err().to_string(), "That would put the divider outside the space it divides");
+    }
+
+    #[test]
+    fn dividers_are_copied_freed_and_run_between_each_other() {
+        let (mut h, ids, divider) = divided();
+        // A copy is held between the same walls and slides like the first.
+        let copy = h.copy_panel(divider).unwrap();
+        h.move_panel(copy, [0.0, 38.0, 0.0], true).unwrap();
+        h.end_stroke();
+        assert_eq!(named(&h, "Divider 2").origin[1], 79.5);
+        assert_eq!(named(&h, "Divider").origin[1], 41.5);
+        assert_eq!(h.document().spans.len(), 2);
+
+        // A short divider pressed on the first one's back face reaches the second, not the back wall.
+        let short = h.add_divider(divider, [100.0, 41.5, 30.0]).unwrap();
+        h.end_stroke();
+        let view = named(&h, "Divider 3");
+        assert_eq!(view.divides.unwrap().between, [divider, copy]);
+        assert_eq!((view.size, view.normal), ([35.0, 77.0], [1.0, 0.0, 0.0]));
+        // Sliding the second divider back stretches the short one, which follows both.
+        h.move_panel(copy, [0.0, 10.0, 0.0], false).unwrap();
+        assert_eq!(named(&h, "Divider 3").size, [45.0, 77.0]);
+        h.undo();
+        assert_eq!(named(&h, "Divider 3").size, [35.0, 77.0]);
+
+        // Deleting the second divider frees the short one; it stays where it was.
+        h.delete_panel(copy).unwrap();
+        assert_eq!(h.document().spans.iter().map(|s| s.panel).collect::<Vec<_>>(), [divider]);
+        assert!(named(&h, "Divider 3").divides.is_none());
+        assert_eq!(named(&h, "Divider 3").size, [35.0, 77.0]);
+        h.undo();
+        assert_eq!(h.document().spans.len(), 3);
+        // Deleting a side wall frees the first divider too.
+        h.delete_panel(ids[4]).unwrap();
+        assert!(named(&h, "Divider").divides.is_none());
+        h.undo();
+        let _ = short;
+        let text = crate::file::to_json(h.document()).unwrap();
+        assert_eq!(&crate::file::from_json(&text).unwrap(), h.document());
+    }
+
+    #[test]
+    fn a_divider_needs_an_upright_panel_with_another_facing_it() {
+        let (mut h, ids) = held_box();
+        assert_eq!(h.add_divider(ids[0], [50.0, 50.0, 3.0]).unwrap_err().to_string(), "Press an upright panel to stand a divider against it");
+        // A lone upright panel has nothing facing it.
+        let lone = h.add_panel_on(Plane::facing_front(300.0), [300.0, 0.0], [400.0, 50.0]).unwrap();
+        h.end_stroke();
+        assert_eq!(h.add_divider(lone, [350.0, 300.0, 20.0]).unwrap_err().to_string(), "There is no panel facing that one for a divider to reach");
+        // Pressed from outside the box, the divider still goes inside it.
+        let before = h.document().panels.len();
+        h.add_divider(ids[1], [100.0, 0.0, 30.0]).unwrap();
+        h.end_stroke();
+        assert_eq!(h.document().panels.len(), before + 1);
+        assert_eq!(named(&h, "Divider").divides.unwrap().between, [ids[1], ids[2]]);
+        // A thicker material moves every divider with the walls.
+        let material = h.document().materials[0].id;
+        h.set_material_numbers(material, 6.0, 0.15).unwrap();
+        assert_eq!(named(&h, "Divider").size, [108.0, 77.0]);
+        assert_eq!(h.set_divider_at(lone, 10.0, None, false).unwrap_err().to_string(), "That panel is not a divider held between two others");
+    }
+
+    #[test]
+    fn divider_requests_arrive_as_json() {
+        let (mut h, ids) = held_box();
+        let add = format!(r#"{{"command":"add_divider","args":{{"from":{},"point":[3,40,30]}}}}"#, ids[3]);
+        let s = h.request(serde_json::from_str(&add).unwrap()).unwrap();
+        let divider = s.scene.panels[5].id;
+        let slide = format!(r#"{{"command":"set_divider_at","args":{{"id":{divider},"at":59,"snap":3,"in_drag":true}}}}"#);
+        let s = h.request(serde_json::from_str(&slide).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&s.snaps).unwrap()[0]["alignment"], "centered");
+        assert_eq!(serde_json::to_value(s.scene.panels[5].divides).unwrap(), serde_json::json!({ "between": [ids[3], ids[4]], "across": 1, "distance": 55.5, "room": 114.0, "keeps_share": true }));
+        assert_eq!(s.undo.as_deref(), Some("Add divider"));
+        // The Move tool's request slides it and snaps the same way.
+        let moved = format!(r#"{{"command":"move_panel","args":{{"id":{divider},"by":[0,-19.5,0],"snap":2,"in_drag":true}}}}"#);
+        let s = h.request(serde_json::from_str(&moved).unwrap()).unwrap();
+        assert_eq!(s.snaps[0].name, "1/3");
+        let place = format!(r#"{{"command":"set_divider_place","args":{{"id":{divider},"distance":20,"keep_share":false}}}}"#);
+        let s = h.request(serde_json::from_str(&place).unwrap()).unwrap();
+        assert_eq!(s.scene.panels[5].origin[1], 26.0);
     }
 
     #[test]

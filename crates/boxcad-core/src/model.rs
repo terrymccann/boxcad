@@ -236,6 +236,30 @@ pub struct Attachment {
     pub edge: EntityId,
 }
 
+/// Where a divider sits in the space it divides.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Along {
+    /// Its nearer face is this many millimeters from the start of the space.
+    /// It stays that far when the space changes size.
+    Offset(f64),
+    /// Its middle is this share of the way across the space, from 0 to 1. A
+    /// half is centered. It keeps its share when the space changes size.
+    Share(f64),
+}
+
+/// A divider holding on to the two walls it runs between. It reaches from
+/// one to the other, stands as low as they do, and keeps its place along them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    pub id: AttachmentId,
+    /// The divider.
+    pub panel: PanelId,
+    /// The two panels it runs between. They face each other.
+    pub between: [PanelId; 2],
+    pub at: Along,
+}
+
 /// The fewest fingers a finger joint can have: one on one panel between two on the other.
 pub const FEWEST_FINGERS: u32 = 3;
 
@@ -280,6 +304,8 @@ pub struct Document {
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     #[serde(default)]
+    pub spans: Vec<Span>,
+    #[serde(default)]
     pub parameters: Vec<Parameter>,
     /// The next unused id. It only ever goes up, so ids are never reused.
     pub next_id: u64,
@@ -320,6 +346,8 @@ pub enum ModelError {
     AttachmentWithoutEdge(PanelId),
     #[error("panel {0} is attached more than once, or to itself")]
     AttachedTwice(PanelId),
+    #[error("a divider's place is not a real distance, or not a share between 0 and 1")]
+    BadPlace,
     #[error("Finger count must be an odd number, 3 or more")]
     BadFingerCount,
     #[error("Joint clearance must be between -{MOST_CLEARANCE} and {MOST_CLEARANCE} mm")]
@@ -343,6 +371,7 @@ impl Document {
             panels: Vec::new(),
             joints: Vec::new(),
             attachments: Vec::new(),
+            spans: Vec::new(),
             parameters: Vec::new(),
             next_id: 1,
         }
@@ -464,6 +493,29 @@ impl Document {
             let has_edge = self.sketch(floor.sketch).is_some_and(|s| s.entities.iter().any(|e| e.id == a.edge));
             if !has_edge {
                 return Err(ModelError::AttachmentWithoutEdge(a.to));
+            }
+        }
+
+        for (i, span) in self.spans.iter().enumerate() {
+            claim(span.id.0)?;
+            for panel in [span.panel, span.between[0], span.between[1]] {
+                if self.panel(panel).is_none() {
+                    return Err(ModelError::AttachmentWithoutPanel(panel));
+                }
+            }
+            let twice = self.spans[..i].iter().any(|other| other.panel == span.panel)
+                || self.attachments.iter().any(|a| a.panel == span.panel)
+                || span.between.contains(&span.panel)
+                || span.between[0] == span.between[1];
+            if twice {
+                return Err(ModelError::AttachedTwice(span.panel));
+            }
+            let sound = match span.at {
+                Along::Offset(distance) => distance.is_finite(),
+                Along::Share(share) => share > 0.0 && share < 1.0,
+            };
+            if !sound {
+                return Err(ModelError::BadPlace);
             }
         }
 

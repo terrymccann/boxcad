@@ -2,7 +2,7 @@
 //! undoes it, so undo is a list of edits and nothing else.
 
 use crate::id::{AttachmentId, JointId, MaterialId, PanelId, ParameterId, SketchId};
-use crate::model::{Attachment, DisplayUnits, Document, Joint, Material, ModelError, Panel, Parameter, Sketch};
+use crate::model::{Attachment, DisplayUnits, Document, Joint, Span, Material, ModelError, Panel, Parameter, Sketch};
 
 /// Something a document holds a list of.
 #[derive(Debug, Clone, PartialEq)]
@@ -12,6 +12,7 @@ pub enum Item {
     Panel(Panel),
     Joint(Joint),
     Attachment(Attachment),
+    Span(Span),
     Parameter(Parameter),
 }
 
@@ -23,6 +24,7 @@ pub enum ItemId {
     Panel(PanelId),
     Joint(JointId),
     Attachment(AttachmentId),
+    Span(AttachmentId),
     Parameter(ParameterId),
 }
 
@@ -34,6 +36,7 @@ impl Item {
             Item::Panel(p) => ItemId::Panel(p.id),
             Item::Joint(j) => ItemId::Joint(j.id),
             Item::Attachment(a) => ItemId::Attachment(a.id),
+            Item::Span(s) => ItemId::Span(s.id),
             Item::Parameter(p) => ItemId::Parameter(p.id),
         }
     }
@@ -47,6 +50,7 @@ impl std::fmt::Display for ItemId {
             ItemId::Panel(id) => write!(f, "panel {id}"),
             ItemId::Joint(id) => write!(f, "joint {id}"),
             ItemId::Attachment(id) => write!(f, "attachment {id}"),
+            ItemId::Span(id) => write!(f, "divider attachment {id}"),
             ItemId::Parameter(id) => write!(f, "parameter {id}"),
         }
     }
@@ -111,6 +115,7 @@ impl Document {
                     Item::Panel(p) => insert(&mut self.panels, p, at, id)?,
                     Item::Joint(j) => insert(&mut self.joints, j, at, id)?,
                     Item::Attachment(a) => insert(&mut self.attachments, a, at, id)?,
+                    Item::Span(s) => insert(&mut self.spans, s, at, id)?,
                     Item::Parameter(p) => insert(&mut self.parameters, p, at, id)?,
                 }
                 Ok(Edit::Remove(id))
@@ -122,6 +127,7 @@ impl Document {
                     ItemId::Panel(k) => remove(&mut self.panels, |p| p.id == k, Item::Panel),
                     ItemId::Joint(k) => remove(&mut self.joints, |j| j.id == k, Item::Joint),
                     ItemId::Attachment(k) => remove(&mut self.attachments, |a| a.id == k, Item::Attachment),
+                    ItemId::Span(k) => remove(&mut self.spans, |s| s.id == k, Item::Span),
                     ItemId::Parameter(k) => {
                         remove(&mut self.parameters, |p| p.id == k, Item::Parameter)
                     }
@@ -139,6 +145,7 @@ impl Document {
                     Item::Panel(p) => replace(&mut self.panels, p, |a, b| a.id == b.id, Item::Panel),
                     Item::Joint(j) => replace(&mut self.joints, j, |a, b| a.id == b.id, Item::Joint),
                     Item::Attachment(n) => replace(&mut self.attachments, n, |a, b| a.id == b.id, Item::Attachment),
+                    Item::Span(n) => replace(&mut self.spans, n, |a, b| a.id == b.id, Item::Span),
                     Item::Parameter(p) => {
                         replace(&mut self.parameters, p, |a, b| a.id == b.id, Item::Parameter)
                     }

@@ -31,6 +31,17 @@ export interface PanelView {
   edges: { id: number; from: Vec2; to: Vec2 }[];
   /** The floor edge this panel stands on and follows, if it is a wall attached to a floor. */
   stands_on: { panel: number; edge: number } | null;
+  /** Where this panel stands between two others, if it is a divider held between them. */
+  divides: {
+    between: [number, number];
+    /** 0 or 1: the world axis it faces along, X or Y. */
+    across: number;
+    /** How far its nearer face is from the start of its space, and how wide the space is. */
+    distance: number;
+    room: number;
+    /** Whether it keeps its share of the space, rather than its distance, when the space changes size. */
+    keeps_share: boolean;
+  } | null;
   /** Why the panel cannot be drawn, if it cannot. */
   problem: string | null;
 }
@@ -113,7 +124,7 @@ export type LicenseStanding =
 export interface Snap {
   /** 0, 1 or 2: along the world's X, Y or Z. */
   axis: number;
-  alignment: "touching" | "flush" | "centered" | "inset";
+  alignment: "touching" | "flush" | "centered" | "inset" | "even";
   panel: number;
   name: string;
 }
@@ -209,6 +220,17 @@ export const api = {
   addWalls: (floor: number, edges: number[], height: number) => ask("add_walls", { floor, edges, height }),
   /** Give walls that stand on a floor a new box height, as one moment of a drag. */
   setWallsHeight: (panels: number[], height: number) => ask("set_walls_height", { panels, height, in_drag: true }),
+  /**
+   * Stand a divider against an upright panel, reaching across to the panel
+   * facing it. `point` is where the first panel was pressed. The divider is
+   * the newest panel.
+   */
+  addDivider: (from: number, point: Vec3) => ask("add_divider", { from, point }),
+  /** Slide a divider so its middle is at `at` along the axis it faces, as one moment of a drag. */
+  setDividerAt: (id: number, at: number, snap: number | null) => ask("set_divider_at", { id, at, snap, in_drag: true }),
+  /** Put a divider's nearer face a distance from the start of its space, and choose what it keeps. */
+  setDividerPlace: (id: number, distance: number, keepShare: boolean) =>
+    ask("set_divider_place", { id, distance, keep_share: keepShare }),
   /** Make a rectangular panel span two corners. `inDrag` marks one moment of a drag. */
   setPanelRect: (id: number, a: Vec2, b: Vec2, inDrag: boolean) =>
     ask("set_panel_rect", { id, a, b, in_drag: inDrag }),
