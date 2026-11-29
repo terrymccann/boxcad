@@ -131,6 +131,33 @@ The divider slotted from below gives up any floor tab that would stand in or
 right beside its slot, and the floor loses the matching slot. The joint card
 still shows the number of tabs it would have had.
 
+## Selecting several panels and the parts list
+
+Tap a panel to select it. Hold Shift and tap another to add it to the
+selection; Shift and tap a selected panel to take it out. Tapping empty ground
+clears the selection. With several panels selected the bar at the bottom shows
+how many, and Delete removes them all as one step that a single undo brings
+back.
+
+The Parts button at the top right opens the parts list: every panel by name,
+with its width and length. In each row:
+
+- The tick box adds the panel to the selection or takes it out. It does what
+  Shift does, without a keyboard.
+- Tapping the name selects that panel alone.
+- The eye hides the panel from the 3D view, to see or reach what is behind it.
+  A hidden panel is still part of the design: it keeps its joints, it is still
+  in the flat parts and it is still cut. Hiding is not saved with the project
+  and is not an undo step.
+- The pencil renames the panel. Enter keeps the new name, Escape gives it up.
+  Two panels cannot share a name.
+
+With several panels selected, the Move tool moves them together: drag any one
+of them. The one being dragged is the one that snaps. Walls that stand on a
+floor and dividers follow what holds them, so selecting a floor and moving it
+takes its walls along as before. Dragging a wall or divider that is held moves
+only that one, by its own rules. Copy still copies one panel at a time.
+
 ## Names for sizes
 
 A panel or a sheet has a thickness, a width and a length. Height is only used

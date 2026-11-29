@@ -843,3 +843,122 @@ input {
 .update-buttons button:disabled {
   opacity: 0.5;
 }
+
+/* ---- Parts list --------------------------------------------------------- */
+
+.parts-card {
+  width: 296px;
+}
+
+.parts-list {
+  margin: 0 -6px;
+  padding: 0;
+  list-style: none;
+  /* Five rows, so the card stays clear of the settings cards above it. */
+  max-height: min(34vh, 220px);
+  overflow-y: auto;
+}
+
+.parts-empty {
+  padding: 10px 8px;
+  color: var(--text-secondary);
+}
+
+.part {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  border-radius: 10px;
+}
+
+.part.picked {
+  background: var(--active-bg);
+}
+
+.part button {
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.part-tick {
+  width: 36px;
+  display: grid;
+  place-items: center;
+}
+
+/* The box that is ticked, drawn inside its 44 px button. */
+.part-tick::before {
+  content: "";
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--label);
+  border-radius: 5px;
+}
+
+.part-tick svg {
+  grid-area: 1 / 1;
+  color: #ffffff;
+  z-index: 1;
+}
+
+.part-tick[aria-pressed="true"]::before {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.part-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  text-align: left;
+  line-height: 1.25;
+}
+
+.part-name span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.part.picked .part-name span:first-child {
+  color: var(--active-text);
+  font-weight: 600;
+}
+
+.part-size {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.part.is-hidden .part-name {
+  opacity: 0.5;
+}
+
+.part-icon {
+  width: 40px;
+  display: grid;
+  place-items: center;
+  color: var(--label) !important;
+}
+
+.part-rename {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  margin: 0 4px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}

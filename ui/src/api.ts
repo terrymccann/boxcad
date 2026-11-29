@@ -239,6 +239,15 @@ export const api = {
   movePanelEdge: (id: number, edge: number, to: Vec2, inDrag: boolean) =>
     ask("move_panel_edge", { id, edge, to, in_drag: inDrag }),
   deletePanel: (id: number) => ask("delete_panel", { id }),
+  /** Remove several panels as one undo step. */
+  deletePanels: (ids: number[]) => ask("delete_panels", { ids }),
+  renamePanel: (id: number, name: string) => ask("rename_panel", { id, name }),
+  /**
+   * Move several panels by the same distance, as one moment of a drag. The
+   * first is the one being dragged, and the one that snaps. Panels that hold
+   * on to a floor or to walls follow those instead.
+   */
+  movePanels: (ids: number[], by: Vec3, snap: number | null) => ask("move_panels", { ids, by, snap, in_drag: true }),
   /**
    * Move a panel by a distance along X, Y and Z, as one moment of a drag. With
    * `snap`, a reach in millimeters, a sideways move is nudged into line with

@@ -55,6 +55,10 @@ pub enum SessionError {
     NoSuchJoint,
     #[error("Move distance must be a number")]
     BadMove,
+    #[error("A panel needs a name")]
+    NoName,
+    #[error("Another panel is already called {0}")]
+    NameTaken(String),
     #[error("Press an upright panel to stand a divider against it")]
     NotAWall,
     #[error("There is no panel facing that one for a divider to reach")]
@@ -183,6 +187,19 @@ pub enum Request {
     SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
     DeletePanel { id: PanelId },
+    /// Remove several panels as one undo step.
+    DeletePanels { ids: Vec<PanelId> },
+    RenamePanel { id: PanelId, name: String },
+    /// Move several panels by the same distance. The first is the one being
+    /// dragged: with `snap` it is the one that lines up with things. Panels
+    /// that hold on to a floor or to walls follow those instead.
+    MovePanels {
+        ids: Vec<PanelId>,
+        by: [f64; 3],
+        #[serde(default)]
+        snap: Option<f64>,
+        in_drag: bool,
+    },
     /// Move a panel by a distance along the world's X, Y and Z. With `snap`,
     /// a reach in millimeters, a sideways move is nudged to line the panel up
     /// with whatever is within that reach.
@@ -368,6 +385,24 @@ impl History {
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
+            Request::DeletePanels { ids } => self.delete_panels(&ids),
+            Request::RenamePanel { id, name } => self.rename_panel(id, &name),
+            Request::MovePanels { ids, by, snap, in_drag } => {
+                let by = match (snap, ids.first()) {
+                    (Some(reach), Some(&first)) if reach.is_finite() && reach > 0.0 => {
+                        let (snapped, found) = snap_move(self.document(), first, by, &[0, 1], reach);
+                        // Lining up with another panel of the same group means nothing.
+                        if found.iter().any(|s| ids.contains(&s.panel)) {
+                            by
+                        } else {
+                            snaps = found;
+                            snapped
+                        }
+                    }
+                    _ => by,
+                };
+                self.move_panels(&ids, by, in_drag)
+            }
             // A divider held between two panels can only slide along them.
             Request::MovePanel { id, by, snap, in_drag } if span_of(self.document(), id).is_some() => {
                 self.slide_divider(id, by, snap, in_drag).map(|found| snaps = found)
@@ -1107,21 +1142,95 @@ impl History {
     /// Remove a panel, its outline if nothing else uses it, and anything
     /// chosen for its joints.
     pub fn delete_panel(&mut self, id: PanelId) -> Result<(), SessionError> {
-        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
-        let sketch = panel.sketch;
-        let joints = self.document().joints.iter().filter(|j| j.a.panel == id || j.b.panel == id);
+        self.delete_panels(&[id])
+    }
+
+    /// Remove several panels as one undo step, each as [`History::delete_panel`] would.
+    pub fn delete_panels(&mut self, ids: &[PanelId]) -> Result<(), SessionError> {
+        let document = self.document();
+        let mut going: Vec<PanelId> = Vec::new();
+        for &id in ids {
+            document.panel(id).ok_or(SessionError::NoSuchPanel)?;
+            if !going.contains(&id) {
+                going.push(id);
+            }
+        }
+        if going.is_empty() {
+            return Ok(());
+        }
+        let gone = |id: &PanelId| going.contains(id);
+        let joints = document.joints.iter().filter(|j| gone(&j.a.panel) || gone(&j.b.panel));
         let mut edits: Vec<Edit> = joints.map(|j| Edit::Remove(ItemId::Joint(j.id))).collect();
         // A deleted wall lets go of its floor; a deleted floor lets go of its walls, which stay.
-        let held = self.document().attachments.iter().filter(|a| a.panel == id || a.to == id);
+        let held = document.attachments.iter().filter(|a| gone(&a.panel) || gone(&a.to));
         edits.extend(held.map(|a| Edit::Remove(ItemId::Attachment(a.id))));
         // A deleted divider lets go; so does a divider that ran to a deleted panel, and it stays.
-        let spans = self.document().spans.iter().filter(|s| s.panel == id || s.between.contains(&id));
+        let spans = document.spans.iter().filter(|s| gone(&s.panel) || s.between.iter().any(gone));
         edits.extend(spans.map(|s| Edit::Remove(ItemId::Span(s.id))));
-        edits.push(Edit::Remove(ItemId::Panel(id)));
-        if !self.document().panels.iter().any(|p| p.id != id && p.sketch == sketch) {
-            edits.push(Edit::Remove(ItemId::Sketch(sketch)));
+        let mut sketches: Vec<SketchId> = Vec::new();
+        for &id in &going {
+            edits.push(Edit::Remove(ItemId::Panel(id)));
+            let sketch = document.panel(id).expect("checked above").sketch;
+            let still_used = document.panels.iter().any(|p| !gone(&p.id) && p.sketch == sketch);
+            if !still_used && !sketches.contains(&sketch) {
+                sketches.push(sketch);
+            }
         }
-        Ok(self.commit("Delete panel", None, Edit::Group(edits))?)
+        edits.extend(sketches.into_iter().map(|sketch| Edit::Remove(ItemId::Sketch(sketch))));
+        let label = if going.len() == 1 { "Delete panel" } else { "Delete panels" };
+        Ok(self.commit(label, None, Edit::Group(edits))?)
+    }
+
+    /// Give a panel a new name.
+    pub fn rename_panel(&mut self, id: PanelId, name: &str) -> Result<(), SessionError> {
+        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(SessionError::NoName);
+        }
+        if panel.name == name {
+            return Ok(());
+        }
+        // Parts are told apart by name on the cut sheet and in warnings.
+        if self.document().panels.iter().any(|other| other.id != id && other.name == name) {
+            return Err(SessionError::NameTaken(name.to_owned()));
+        }
+        let renamed = Panel { name: name.to_owned(), ..panel.clone() };
+        Ok(self.apply("Rename panel", Edit::Replace(Item::Panel(renamed)))?)
+    }
+
+    /// Move several panels by the same distance, as one undo step. Panels that
+    /// stand on a floor or between walls are left to follow whatever they
+    /// hold on to: only the free panels among `ids` are moved. The first of
+    /// `ids` names the drag when `in_drag` is set.
+    pub fn move_panels(&mut self, ids: &[PanelId], by: [f64; 3], in_drag: bool) -> Result<(), SessionError> {
+        if !by.iter().all(|v| v.is_finite()) {
+            return Err(SessionError::BadMove);
+        }
+        let document = self.document();
+        let mut edits = Vec::new();
+        let mut key = None;
+        let mut moved: Vec<SketchId> = Vec::new();
+        for &id in ids {
+            let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
+            let sketch = document.sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
+            key.get_or_insert(ItemId::Sketch(sketch.id));
+            let held = attachment_of(document, id).is_some() || span_of(document, id).is_some();
+            if held || moved.contains(&sketch.id) {
+                continue;
+            }
+            moved.push(sketch.id);
+            let mut placed = sketch.clone();
+            for (at, distance) in placed.plane.origin.iter_mut().zip(by) {
+                *at += distance;
+            }
+            edits.push(Edit::Replace(Item::Sketch(placed)));
+        }
+        let Some(key) = key else { return Ok(()) };
+        if edits.is_empty() || by == [0.0; 3] {
+            return Ok(());
+        }
+        Ok(self.commit("Move panels", in_drag.then_some(key), Edit::Group(edits))?)
     }
 
     /// Set the size of the sheets a material comes in, in millimeters. The flat
@@ -2214,6 +2323,147 @@ mod tests {
         let place = format!(r#"{{"command":"set_divider_place","args":{{"id":{divider},"distance":20,"keep_share":false}}}}"#);
         let s = h.request(serde_json::from_str(&place).unwrap()).unwrap();
         assert_eq!(s.scene.panels[5].origin[1], 26.0);
+    }
+
+    #[test]
+    fn a_panel_is_renamed_and_its_joints_and_warnings_use_the_new_name() {
+        let (mut h, ids) = held_box();
+        h.rename_panel(ids[1], "  Drawer front ").unwrap();
+        assert_eq!(named(&h, "Drawer front").id, ids[1]);
+        assert_eq!(h.next_undo(), Some("Rename panel"));
+        assert!(
+            h.snapshot()
+                .scene
+                .joints
+                .iter()
+                .any(|j| j.names == ["Drawer front", "Floor"])
+        );
+        h.rename_panel(ids[1], "Drawer front").unwrap();
+        assert_eq!(
+            h.undo_labels().count(),
+            2,
+            "the same name again is not an edit"
+        );
+        assert_eq!(
+            h.rename_panel(ids[1], "   ").unwrap_err().to_string(),
+            "A panel needs a name"
+        );
+        let other = h.document().panel(ids[0]).unwrap().name.clone();
+        assert_eq!(
+            h.rename_panel(ids[1], &other).unwrap_err().to_string(),
+            format!("Another panel is already called {other}")
+        );
+        assert!(matches!(
+            h.rename_panel(PanelId(999), "x"),
+            Err(SessionError::NoSuchPanel)
+        ));
+        h.undo();
+        assert_eq!(named(&h, "Front wall").id, ids[1]);
+        let rename = format!(
+            r#"{{"command":"rename_panel","args":{{"id":{},"name":"Lid"}}}}"#,
+            ids[0]
+        );
+        assert_eq!(
+            h.request(serde_json::from_str(&rename).unwrap())
+                .unwrap()
+                .scene
+                .panels[0]
+                .name,
+            "Lid"
+        );
+    }
+
+    #[test]
+    fn several_panels_are_deleted_as_one_undo_step() {
+        let (mut h, ids, divider) = divided();
+        let before = h.document().clone();
+        h.delete_panels(&[ids[1], divider, ids[1]]).unwrap();
+        assert_eq!(h.next_undo(), Some("Delete panels"));
+        assert_eq!(
+            (
+                h.document().panels.len(),
+                h.document().attachments.len(),
+                h.document().spans.len()
+            ),
+            (4, 3, 0)
+        );
+        assert_eq!(h.document().sketches.len(), 4);
+        // The side walls run forward again now the front wall is gone.
+        assert_eq!(named(&h, "Left wall").size, [117.0, 77.0]);
+        h.undo();
+        assert_eq!(h.document(), &before);
+        // One unknown panel refuses the lot.
+        assert!(matches!(
+            h.delete_panels(&[ids[1], PanelId(999)]),
+            Err(SessionError::NoSuchPanel)
+        ));
+        assert_eq!(h.document(), &before);
+        h.delete_panels(&[]).unwrap();
+        let request = format!(
+            r#"{{"command":"delete_panels","args":{{"ids":[{},{}]}}}}"#,
+            ids[0], ids[2]
+        );
+        assert_eq!(
+            h.request(serde_json::from_str(&request).unwrap())
+                .unwrap()
+                .scene
+                .panels
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn several_panels_move_together_and_held_ones_follow_what_holds_them() {
+        let (mut h, ids, divider) = divided();
+        let a = h.add_panel([300.0, 0.0], [350.0, 40.0]).unwrap();
+        h.end_stroke();
+        let b = h
+            .add_panel_on(Plane::facing_front(100.0), [300.0, 0.0], [350.0, 30.0])
+            .unwrap();
+        h.end_stroke();
+        // Two loose panels, dragged as one.
+        for by in [[5.0, 0.0, 0.0], [10.0, 10.0, 0.0]] {
+            h.move_panels(&[a, b], by, true).unwrap();
+        }
+        h.end_stroke();
+        assert_eq!(named(&h, "Panel 1").origin, [15.0, 10.0, 0.0]);
+        assert_eq!(named(&h, "Panel 2").origin, [15.0, 110.0, 0.0]);
+        assert_eq!(h.next_undo(), Some("Move panels"));
+        h.undo();
+        assert_eq!(named(&h, "Panel 2").origin, [0.0, 100.0, 0.0]);
+
+        // The whole box selected: the floor moves, and walls and divider follow it rather than moving twice.
+        let everything: Vec<PanelId> = ids.iter().copied().chain([divider, a]).collect();
+        h.move_panels(&everything, [40.0, 20.0, 0.0], false)
+            .unwrap();
+        assert_eq!(named(&h, "Floor").origin, [40.0, 20.0, 0.0]);
+        assert_eq!(
+            (
+                named(&h, "Front wall").origin[1],
+                named(&h, "Right wall").origin[0]
+            ),
+            (23.0, 237.0)
+        );
+        assert_eq!(h.snapshot().scene.joints.len(), 11);
+        assert_eq!(named(&h, "Divider").origin[1], 61.5);
+        assert_eq!(named(&h, "Panel 1").origin, [40.0, 20.0, 0.0]);
+        // Only held panels selected: nothing to move.
+        let count = h.undo_labels().count();
+        h.move_panels(&[ids[1], divider], [10.0, 10.0, 0.0], false)
+            .unwrap();
+        assert_eq!(h.undo_labels().count(), count);
+        // As a request, the first panel is the one that snaps.
+        let request = format!(
+            r#"{{"command":"move_panels","args":{{"ids":[{a},{b}],"by":[-98.5,0,0],"snap":3,"in_drag":false}}}}"#
+        );
+        let s = h.request(serde_json::from_str(&request).unwrap()).unwrap();
+        assert_eq!(
+            named(&h, "Panel 1").outline[0][0] + named(&h, "Panel 1").origin[0],
+            240.0,
+            "against the box's right side"
+        );
+        assert_eq!(s.snaps[0].alignment, Alignment::Touching);
     }
 
     #[test]

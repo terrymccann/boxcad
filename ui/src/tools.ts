@@ -11,6 +11,8 @@ export interface ToolHost {
   viewport: Viewport;
   /** The design as last shown. */
   snapshot(): Snapshot;
+  /** Every selected panel. */
+  selection(): number[];
   /** Show a new snapshot of the design. */
   show(snapshot: Snapshot): void;
   /** Report a refusal or failure to the user. */
@@ -407,7 +409,10 @@ export class JointTool implements ViewTool {
 /** A panel being moved: which one, and how far it has gone since it was picked up. */
 export interface Moving {
   panel: number;
+  /** The panel's name, or how many panels move together. */
   name: string;
+  /** How many panels move together. */
+  count: number;
   by: Vec3;
 }
 
@@ -434,7 +439,7 @@ export class MoveTool implements ViewTool {
   onChange: (moving: Moving | null) => void = () => {};
   private stream: Stream;
   /** The panel being moved, where it was when picked, and how far it has gone. */
-  private target: { panel: number; start: Vec3; by: Vec3; changed: boolean } | null = null;
+  private target: { panel: number; group: number[]; start: Vec3; by: Vec3; changed: boolean } | null = null;
   private drag: { source: number; plane: Plane; grab: Vec2; at: Vec3; before: Vec3; copied: boolean } | null = null;
 
   constructor(private host: ToolHost, private copies: boolean) {
@@ -445,7 +450,8 @@ export class MoveTool implements ViewTool {
   get moving(): Moving | null {
     const t = this.target;
     const view = t && this.host.snapshot().scene.panels.find((p) => p.id === t.panel);
-    return t && view ? { panel: t.panel, name: view.name, by: t.by } : null;
+    const name = t && t.group.length > 1 ? `${t.group.length} panels` : view?.name;
+    return t && view && name ? { panel: t.panel, name, count: t.group.length, by: t.by } : null;
   }
 
   down(e: PointerEvent): boolean {
@@ -459,7 +465,7 @@ export class MoveTool implements ViewTool {
     // Picking up a different panel, or pulling off another copy, finishes the last move.
     if (this.copies || this.target?.panel !== hit.panel) {
       this.finish();
-      if (!this.copies) this.pick(hit.panel);
+      if (!this.copies) this.pick(hit.panel, this.groupWith(hit.panel));
     }
     this.drag = { source: hit.panel, plane, grab, at: hit.point, before: this.target?.by ?? [0, 0, 0], copied: false };
     return true;
@@ -527,10 +533,23 @@ export class MoveTool implements ViewTool {
     if (this.target && !snapshot.scene.panels.some((p) => p.id === this.target!.panel)) this.forget();
   }
 
-  private pick(panel: number) {
+  /**
+   * The panels that move with a pressed one: the whole selection, if the
+   * pressed panel is part of several selected and is free to move itself.
+   * The pressed panel comes first.
+   */
+  private groupWith(panel: number): number[] {
+    const selection = this.host.selection();
+    const view = this.host.snapshot().scene.panels.find((p) => p.id === panel);
+    const free = view && !view.stands_on && !view.divides;
+    if (!free || selection.length < 2 || !selection.includes(panel)) return [panel];
+    return [panel, ...selection.filter((id) => id !== panel)];
+  }
+
+  private pick(panel: number, group: number[] = [panel]) {
     const view = this.host.snapshot().scene.panels.find((p) => p.id === panel);
     if (!view) return;
-    this.target = { panel, start: view.origin, by: [0, 0, 0], changed: false };
+    this.target = { panel, group, start: view.origin, by: [0, 0, 0], changed: false };
     this.onChange(this.moving);
   }
 
@@ -546,7 +565,8 @@ export class MoveTool implements ViewTool {
     const now = target && this.host.snapshot().scene.panels.find((p) => p.id === target.panel);
     if (!target || !now) return;
     const step = [0, 1, 2].map((k) => target.start[k] + by[k] - now.origin[k]) as Vec3;
-    const snapshot = await api.movePanel(target.panel, step, reach);
+    const snapshot =
+      target.group.length > 1 ? await api.movePanels(target.group, step, reach) : await api.movePanel(target.panel, step, reach);
     const moved = snapshot.scene.panels.find((p) => p.id === target.panel);
     if (!moved) return;
     // Where it ended up is the core's answer: a snap may have nudged it.

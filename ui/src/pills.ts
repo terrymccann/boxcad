@@ -18,6 +18,7 @@ export interface PillActions {
   /** A few words on the license or trial, for the menu. */
   licenseInBrief(): string;
   toggleFlatParts(): void;
+  toggleParts(): void;
   exportAs(format: "svg" | "lbrn2"): void;
   undo(): void;
   redo(): void;
@@ -31,6 +32,7 @@ export class Pills {
   private undo: HTMLButtonElement;
   private redo: HTMLButtonElement;
   private flatParts: HTMLButtonElement;
+  private parts: HTMLButtonElement;
   private exportButton = document.createElement("button");
   private readout = document.createElement("div");
   private material = document.createElement("button");
@@ -65,6 +67,8 @@ export class Pills {
     this.redo = action("Redo", "redo", actions.redo);
     this.flatParts = action("Flat parts", "flatParts", actions.toggleFlatParts);
     this.flatParts.setAttribute("aria-pressed", "false");
+    this.parts = action("Parts", "parts", actions.toggleParts);
+    this.parts.setAttribute("aria-pressed", "false");
     const exportButton = this.exportButton;
     exportButton.type = "button";
     exportButton.className = "export";
@@ -72,8 +76,8 @@ export class Pills {
     bar.append(
       this.undo,
       this.redo,
+      this.parts,
       // These open cards that are not built yet.
-      action("Parts", "parts"),
       action("Parameters", "parameters"),
       this.flatParts,
       action("Search commands", "search"),
@@ -95,7 +99,8 @@ export class Pills {
     host.appendChild(this.readout);
   }
 
-  update(snapshot: Snapshot, selected: number | null) {
+  /** `selected` is the one selected panel, if exactly one is; `count` is how many are. */
+  update(snapshot: Snapshot, selected: number | null, count = selected === null ? 0 : 1) {
     this.name.textContent = snapshot.name;
     // A design with a file is Saved or Edited; one without is New or Not saved.
     this.state.textContent = snapshot.file
@@ -114,7 +119,9 @@ export class Pills {
     const units = snapshot.display_units;
     const panels = snapshot.scene.panels;
     const shown = panels.find((p) => p.id === selected) ?? (panels.length === 1 ? panels[0] : null);
-    if (shown) {
+    if (count > 1) {
+      this.sizes.replaceChildren(entry("Selected", `${count} panels`));
+    } else if (shown) {
       this.sizes.replaceChildren(entry(shown.name, formatSize([shown.size[0], shown.size[1], shown.thickness], units)));
     } else {
       this.sizes.replaceChildren(...(panels.length ? [entry("Panels", String(panels.length))] : []));
@@ -128,6 +135,11 @@ export class Pills {
       this.material.setAttribute("aria-label", `Material: ${material.name}. Open material settings`);
     }
     this.readout.hidden = !material && !snapshot.scene.panels.length;
+  }
+
+  /** Show whether the parts list is open. */
+  setPartsOpen(open: boolean) {
+    this.parts.setAttribute("aria-pressed", String(open));
   }
 
   /** Show whether the flat parts card is open. */
