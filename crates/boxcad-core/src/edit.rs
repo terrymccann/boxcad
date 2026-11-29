@@ -2,9 +2,7 @@
 //! undoes it, so undo is a list of edits and nothing else.
 
 use crate::id::{AttachmentId, JointId, MaterialId, PanelId, ParameterId, SketchId};
-use crate::model::{
-    Attachment, DisplayUnits, Document, Joint, Material, ModelError, Panel, Parameter, Sketch, Span,
-};
+use crate::model::{Attachment, DisplayUnits, Document, Joint, Span, Material, ModelError, Panel, Parameter, Sketch};
 
 /// Something a document holds a list of.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,10 +60,7 @@ impl std::fmt::Display for ItemId {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Add an item. `at` is its position in its list; `None` adds it at the end.
-    Insert {
-        item: Item,
-        at: Option<usize>,
-    },
+    Insert { item: Item, at: Option<usize> },
     /// Take an item out.
     Remove(ItemId),
     /// Swap an item for a changed copy with the same id.
@@ -103,8 +98,7 @@ impl Document {
     pub fn apply(&mut self, edit: Edit) -> Result<Edit, EditError> {
         let inverse = self.apply_unchecked(edit)?;
         if let Err(problem) = self.validate() {
-            self.apply_unchecked(inverse)
-                .expect("an edit just made can be reversed");
+            self.apply_unchecked(inverse).expect("an edit just made can be reversed");
             return Err(problem.into());
         }
         Ok(inverse)
@@ -128,15 +122,11 @@ impl Document {
             }
             Edit::Remove(id) => {
                 let found = match id {
-                    ItemId::Material(k) => {
-                        remove(&mut self.materials, |m| m.id == k, Item::Material)
-                    }
+                    ItemId::Material(k) => remove(&mut self.materials, |m| m.id == k, Item::Material),
                     ItemId::Sketch(k) => remove(&mut self.sketches, |s| s.id == k, Item::Sketch),
                     ItemId::Panel(k) => remove(&mut self.panels, |p| p.id == k, Item::Panel),
                     ItemId::Joint(k) => remove(&mut self.joints, |j| j.id == k, Item::Joint),
-                    ItemId::Attachment(k) => {
-                        remove(&mut self.attachments, |a| a.id == k, Item::Attachment)
-                    }
+                    ItemId::Attachment(k) => remove(&mut self.attachments, |a| a.id == k, Item::Attachment),
                     ItemId::Span(k) => remove(&mut self.spans, |s| s.id == k, Item::Span),
                     ItemId::Parameter(k) => {
                         remove(&mut self.parameters, |p| p.id == k, Item::Parameter)
@@ -151,36 +141,21 @@ impl Document {
                     Item::Material(m) => {
                         replace(&mut self.materials, m, |a, b| a.id == b.id, Item::Material)
                     }
-                    Item::Sketch(s) => {
-                        replace(&mut self.sketches, s, |a, b| a.id == b.id, Item::Sketch)
-                    }
-                    Item::Panel(p) => {
-                        replace(&mut self.panels, p, |a, b| a.id == b.id, Item::Panel)
-                    }
-                    Item::Joint(j) => {
-                        replace(&mut self.joints, j, |a, b| a.id == b.id, Item::Joint)
-                    }
-                    Item::Attachment(n) => replace(
-                        &mut self.attachments,
-                        n,
-                        |a, b| a.id == b.id,
-                        Item::Attachment,
-                    ),
+                    Item::Sketch(s) => replace(&mut self.sketches, s, |a, b| a.id == b.id, Item::Sketch),
+                    Item::Panel(p) => replace(&mut self.panels, p, |a, b| a.id == b.id, Item::Panel),
+                    Item::Joint(j) => replace(&mut self.joints, j, |a, b| a.id == b.id, Item::Joint),
+                    Item::Attachment(n) => replace(&mut self.attachments, n, |a, b| a.id == b.id, Item::Attachment),
                     Item::Span(n) => replace(&mut self.spans, n, |a, b| a.id == b.id, Item::Span),
-                    Item::Parameter(p) => replace(
-                        &mut self.parameters,
-                        p,
-                        |a, b| a.id == b.id,
-                        Item::Parameter,
-                    ),
+                    Item::Parameter(p) => {
+                        replace(&mut self.parameters, p, |a, b| a.id == b.id, Item::Parameter)
+                    }
                 };
                 Ok(Edit::Replace(old.ok_or(EditError::NotFound(id))?))
             }
             Edit::SetName(name) => Ok(Edit::SetName(std::mem::replace(&mut self.name, name))),
-            Edit::SetDisplayUnits(units) => Ok(Edit::SetDisplayUnits(std::mem::replace(
-                &mut self.display_units,
-                units,
-            ))),
+            Edit::SetDisplayUnits(units) => {
+                Ok(Edit::SetDisplayUnits(std::mem::replace(&mut self.display_units, units)))
+            }
             Edit::Group(edits) => {
                 let mut inverses = Vec::with_capacity(edits.len());
                 for edit in edits {
@@ -205,11 +180,7 @@ impl Document {
 fn insert<T>(list: &mut Vec<T>, item: T, at: Option<usize>, id: ItemId) -> Result<(), EditError> {
     let at = at.unwrap_or(list.len());
     if at > list.len() {
-        return Err(EditError::BadPosition {
-            id,
-            at,
-            len: list.len(),
-        });
+        return Err(EditError::BadPosition { id, at, len: list.len() });
     }
     list.insert(at, item);
     Ok(())
@@ -246,10 +217,7 @@ mod tests {
             name: "Birch ply".into(),
             thickness: 3.0,
             kerf: 0.15,
-            sheet: SheetSize {
-                width: 600.0,
-                length: 400.0,
-            },
+            sheet: SheetSize { width: 600.0, length: 400.0 },
             grain: Grain::None,
             joint_clearance: 0.0,
         }
@@ -258,15 +226,7 @@ mod tests {
     fn rectangle(doc: &mut Document) -> Sketch {
         let id = SketchId(doc.allocate_id());
         let sides = std::array::from_fn(|_| EntityId(doc.allocate_id()));
-        Sketch::rectangle(
-            id,
-            "Base outline",
-            Plane::ground(),
-            [0.0, 0.0],
-            200.0,
-            120.0,
-            sides,
-        )
+        Sketch::rectangle(id, "Base outline", Plane::ground(), [0.0, 0.0], 200.0, 120.0, sides)
     }
 
     fn panel(doc: &mut Document, sketch: SketchId, material: MaterialId) -> Panel {
@@ -355,10 +315,7 @@ mod tests {
                 Edit::add(Item::Panel(p)),
             ]))
             .unwrap();
-        assert_eq!(
-            (doc.materials.len(), doc.sketches.len(), doc.panels.len()),
-            (1, 1, 1)
-        );
+        assert_eq!((doc.materials.len(), doc.sketches.len(), doc.panels.len()), (1, 1, 1));
         doc.apply(inverse).unwrap();
         assert_eq!(doc, empty);
     }
@@ -390,16 +347,10 @@ mod tests {
 
         // There is nothing with this id to remove.
         let nothing = ItemId::Panel(PanelId(999));
-        assert_eq!(
-            doc.apply(Edit::Remove(nothing)),
-            Err(EditError::NotFound(nothing))
-        );
+        assert_eq!(doc.apply(Edit::Remove(nothing)), Err(EditError::NotFound(nothing)));
 
         // A group that fails part-way leaves no trace of its first half.
-        let group = Edit::Group(vec![
-            Edit::SetName("Half done".into()),
-            Edit::Remove(nothing),
-        ]);
+        let group = Edit::Group(vec![Edit::SetName("Half done".into()), Edit::Remove(nothing)]);
         assert!(doc.apply(group).is_err());
 
         assert_eq!(doc, before);
@@ -433,18 +384,9 @@ mod tests {
             Err(EditError::Invalid(e)) => e,
             other => panic!("expected a refusal, got {other:?}"),
         };
-        assert!(matches!(
-            invalid(add("width")),
-            ModelError::DuplicateParameterName(_)
-        ));
-        assert!(matches!(
-            invalid(add("2wide")),
-            ModelError::BadParameterName(_)
-        ));
-        assert!(matches!(
-            invalid(add("box width")),
-            ModelError::BadParameterName(_)
-        ));
+        assert!(matches!(invalid(add("width")), ModelError::DuplicateParameterName(_)));
+        assert!(matches!(invalid(add("2wide")), ModelError::BadParameterName(_)));
+        assert!(matches!(invalid(add("box width")), ModelError::BadParameterName(_)));
         assert!(matches!(invalid(add("")), ModelError::BadParameterName(_)));
     }
 }

@@ -100,18 +100,12 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
             let normal = plane.normal();
             let origin = match panel.thickness_side {
                 ThicknessSide::Positive => plane.origin,
-                ThicknessSide::Negative => {
-                    [0, 1, 2].map(|i| plane.origin[i] - normal[i] * material.thickness)
-                }
+                ThicknessSide::Negative => [0, 1, 2].map(|i| plane.origin[i] - normal[i] * material.thickness),
             };
             let (outer, holes, problem) = match built.outline(panel.id) {
                 Some(Ok(o)) => (o.outer.clone(), o.holes.clone(), None),
                 Some(Err(e)) => (Vec::new(), Vec::new(), Some(e.clone())),
-                None => (
-                    Vec::new(),
-                    Vec::new(),
-                    Some("its outline is missing".to_owned()),
-                ),
+                None => (Vec::new(), Vec::new(), Some("its outline is missing".to_owned())),
             };
             let size = outline(sketch).map_or([0.0, 0.0], |drawn| extent(&drawn.outer));
             let edges = sketch
@@ -136,10 +130,7 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
                 size,
                 rectangular: crate::rect::rect_of(sketch).is_some(),
                 edges,
-                stands_on: crate::attach::attachment_of(document, panel.id).map(|a| StandsOn {
-                    panel: a.to,
-                    edge: a.edge,
-                }),
+                stands_on: crate::attach::attachment_of(document, panel.id).map(|a| StandsOn { panel: a.to, edge: a.edge }),
                 divides: crate::attach::span_of(document, panel.id).and_then(|span| {
                     let room = crate::attach::room_between(document, span.between, panel.id)?;
                     Some(Divides {
@@ -154,19 +145,14 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
             })
         })
         .collect();
-    Scene {
-        panels,
-        joints: built.joints.clone(),
-    }
+    Scene { panels, joints: built.joints.clone() }
 }
 
 /// How far a set of points spreads in x and in y.
 fn extent(points: &[[f64; 2]]) -> [f64; 2] {
     [0, 1].map(|axis| {
         let values = points.iter().map(|p| p[axis]);
-        let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        });
+        let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
         if high >= low { high - low } else { 0.0 }
     })
 }
@@ -187,17 +173,11 @@ mod tests {
             assert_eq!(p.thickness, thickness);
             assert_eq!(p.origin, [0.0, 0.0, 0.0]);
             assert_eq!(p.normal, [0.0, 0.0, 1.0]);
-            assert_eq!(
-                p.outline,
-                [[0.0, 0.0], [200.0, 0.0], [200.0, 120.0], [0.0, 120.0]]
-            );
+            assert_eq!(p.outline, [[0.0, 0.0], [200.0, 0.0], [200.0, 120.0], [0.0, 120.0]]);
             assert_eq!(p.size, [200.0, 120.0]);
             assert!(p.rectangular);
             assert_eq!(p.edges.len(), 4);
-            assert_eq!(
-                (p.edges[1].from, p.edges[1].to),
-                ([200.0, 0.0], [200.0, 120.0])
-            );
+            assert_eq!((p.edges[1].from, p.edges[1].to), ([200.0, 0.0], [200.0, 120.0]));
             assert!(p.holes.is_empty() && p.problem.is_none() && p.stands_on.is_none());
         }
     }
@@ -207,9 +187,7 @@ mod tests {
         let mut history = sample::one_panel(200.0, 120.0, 3.0, 0.15).unwrap();
         let mut panel = history.document().panels[0].clone();
         panel.thickness_side = ThicknessSide::Negative;
-        history
-            .apply("Flip", Edit::Replace(Item::Panel(panel)))
-            .unwrap();
+        history.apply("Flip", Edit::Replace(Item::Panel(panel))).unwrap();
         let p = &scene(history.document()).panels[0];
         assert_eq!(p.origin, [0.0, 0.0, -3.0]);
         assert_eq!(p.normal, [0.0, 0.0, 1.0]);
@@ -220,18 +198,12 @@ mod tests {
         let mut history = sample::one_panel(200.0, 120.0, 3.0, 0.15).unwrap();
         let mut sketch = history.document().sketches[0].clone();
         sketch.entities.pop();
-        history
-            .apply("Break outline", Edit::Replace(Item::Sketch(sketch)))
-            .unwrap();
+        history.apply("Break outline", Edit::Replace(Item::Sketch(sketch))).unwrap();
         let p = &scene(history.document()).panels[0];
         assert!(p.outline.is_empty());
         assert_eq!(p.size, [0.0, 0.0]);
         assert!(!p.rectangular);
         assert_eq!(p.edges.len(), 3);
-        assert!(
-            p.problem
-                .as_deref()
-                .is_some_and(|m| m.contains("open outline"))
-        );
+        assert!(p.problem.as_deref().is_some_and(|m| m.contains("open outline")));
     }
 }

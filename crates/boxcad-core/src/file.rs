@@ -48,12 +48,8 @@ struct Envelope<'a> {
 /// The project file's text for a document.
 pub fn to_json(document: &Document) -> Result<String, FileError> {
     document.validate()?;
-    let envelope = Envelope {
-        format: FORMAT,
-        version: VERSION,
-        app_version: crate::version(),
-        document,
-    };
+    let envelope =
+        Envelope { format: FORMAT, version: VERSION, app_version: crate::version(), document };
     let mut text = serde_json::to_string_pretty(&envelope)?;
     text.push('\n');
     Ok(text)
@@ -65,20 +61,11 @@ pub fn from_json(text: &str) -> Result<Document, FileError> {
     if file.get("format").and_then(Value::as_str) != Some(FORMAT) {
         return Err(FileError::NotAProject);
     }
-    let found = file
-        .get("version")
-        .and_then(Value::as_u64)
-        .ok_or(FileError::NotAProject)?;
+    let found = file.get("version").and_then(Value::as_u64).ok_or(FileError::NotAProject)?;
     if found > VERSION {
-        return Err(FileError::NewerVersion {
-            found,
-            supported: VERSION,
-        });
+        return Err(FileError::NewerVersion { found, supported: VERSION });
     }
-    let stored = file
-        .get_mut("document")
-        .map(Value::take)
-        .ok_or(FileError::NotAProject)?;
+    let stored = file.get_mut("document").map(Value::take).ok_or(FileError::NotAProject)?;
     let document: Document = serde_json::from_value(migrate(stored, found))?;
     document.validate()?;
     Ok(document)
@@ -89,12 +76,7 @@ pub fn from_json(text: &str) -> Result<Document, FileError> {
 fn migrate(mut document: Value, from: u64) -> Value {
     if from < 2 {
         // Version 2 calls a sheet's second dimension its length, not its height.
-        for material in document
-            .get_mut("materials")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
+        for material in document.get_mut("materials").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(sheet) = material.get_mut("sheet").and_then(Value::as_object_mut)
                 && let Some(height) = sheet.remove("height")
             {

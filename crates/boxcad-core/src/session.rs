@@ -2,21 +2,18 @@
 //! shows, and the changes its controls make. Each change is one labelled edit,
 //! so it can be undone. The shell passes these straight through.
 
-use crate::attach::{
-    attachment_of, floor_for_wall, floor_redrawn, outward, room_between, side_of_attachment,
-    span_of,
-};
 use crate::boxes::{BoxError, BoxShape, FloorFit};
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::export::Format;
 use crate::flat::{Flat, flat, flat_of};
 use crate::history::History;
-use crate::id::AttachmentId;
 use crate::id::{EntityId, JointId, MaterialId, PanelId, SketchId};
 use crate::license::{Date, LicenseStore, Standing};
+use crate::attach::{attachment_of, floor_for_wall, floor_redrawn, outward, room_between, side_of_attachment, span_of};
+use crate::id::AttachmentId;
 use crate::model::{
-    Along, Attachment, DisplayUnits, Document, Grain, Joint, JointEnd, JointKind, Material, Panel,
-    Plane, SheetSize, Sketch, Span, ThicknessSide,
+    Along, Attachment, DisplayUnits, Document, Grain, Joint, Span, JointEnd, JointKind, Material, Panel, Plane, SheetSize, Sketch,
+    ThicknessSide,
 };
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 use crate::scene::{Scene, scene_of};
@@ -33,11 +30,7 @@ pub enum SessionError {
     #[error(transparent)]
     Edit(#[from] EditError),
     #[error("Could not {doing} \"{file}\": {problem}")]
-    File {
-        doing: &'static str,
-        file: String,
-        problem: String,
-    },
+    File { doing: &'static str, file: String, problem: String },
     #[error("That request is not about a design")]
     NotADesignRequest,
     #[error("Draw a panel before exporting")]
@@ -91,31 +84,17 @@ pub enum Request {
     /// Put the open design away and start an empty one.
     New,
     /// Put the open design away and open a project file.
-    Open {
-        path: PathBuf,
-    },
+    Open { path: PathBuf },
     /// Write the design to a project file, which becomes its file.
-    Save {
-        path: PathBuf,
-    },
+    Save { path: PathBuf },
     /// Write the flat parts as files a laser can cut, one per sheet.
-    Export {
-        path: PathBuf,
-        format: Format,
-    },
+    Export { path: PathBuf, format: Format },
     Undo,
     Redo,
     /// Thickness and kerf in millimeters.
-    SetMaterialNumbers {
-        id: MaterialId,
-        thickness: f64,
-        kerf: f64,
-    },
+    SetMaterialNumbers { id: MaterialId, thickness: f64, kerf: f64 },
     /// The extra room cut into a material's slots and notches, in millimeters.
-    SetMaterialClearance {
-        id: MaterialId,
-        clearance: f64,
-    },
+    SetMaterialClearance { id: MaterialId, clearance: f64 },
     /// Choose how two panels that meet are joined. Without a finger width or
     /// count, the app chooses them.
     SetJoint {
@@ -137,14 +116,8 @@ pub enum Request {
         finger_count: Option<u32>,
     },
     /// The size of the sheets a material comes in, in millimeters.
-    SetMaterialSheet {
-        id: MaterialId,
-        width: f64,
-        length: f64,
-    },
-    SetDisplayUnits {
-        units: DisplayUnits,
-    },
+    SetMaterialSheet { id: MaterialId, width: f64, length: f64 },
+    SetDisplayUnits { units: DisplayUnits },
     /// Start drawing a rectangular panel between two corners, given in the
     /// x and y of the plane it is drawn on. Without a plane it lies on the ground.
     AddPanel {
@@ -179,24 +152,13 @@ pub enum Request {
         in_drag: bool,
     },
     /// Start drawing a floor: a rectangular panel lying on the ground.
-    AddFloor {
-        a: [f64; 2],
-        b: [f64; 2],
-    },
+    AddFloor { a: [f64; 2], b: [f64; 2] },
     /// Raise walls on edges of a floor. `height` is the box height: from the
     /// floor's underside to the top of the walls. Edges that already have a
     /// wall are passed over. This begins a drag.
-    AddWalls {
-        floor: PanelId,
-        edges: Vec<EntityId>,
-        height: f64,
-    },
+    AddWalls { floor: PanelId, edges: Vec<EntityId>, height: f64 },
     /// Give walls that stand on a floor a new box height.
-    SetWallsHeight {
-        panels: Vec<PanelId>,
-        height: f64,
-        in_drag: bool,
-    },
+    SetWallsHeight { panels: Vec<PanelId>, height: f64, in_drag: bool },
     /// Stand a divider against an upright panel, reaching across to the panel
     /// that faces it. `point` is where on the first panel it was pressed: the
     /// divider starts there, on that side. This begins a drag.
@@ -220,39 +182,14 @@ pub enum Request {
     /// Put a divider's nearer face `distance` from the start of its space,
     /// and choose whether it keeps that distance or its share of the space
     /// when the space changes size.
-    SetDividerPlace {
-        id: PanelId,
-        distance: f64,
-        keep_share: bool,
-    },
-    SetPanelRect {
-        id: PanelId,
-        a: [f64; 2],
-        b: [f64; 2],
-        in_drag: bool,
-    },
-    SetPanelSize {
-        id: PanelId,
-        width: f64,
-        length: f64,
-    },
-    MovePanelEdge {
-        id: PanelId,
-        edge: EntityId,
-        to: [f64; 2],
-        in_drag: bool,
-    },
-    DeletePanel {
-        id: PanelId,
-    },
+    SetDividerPlace { id: PanelId, distance: f64, keep_share: bool },
+    SetPanelRect { id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool },
+    SetPanelSize { id: PanelId, width: f64, length: f64 },
+    MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
+    DeletePanel { id: PanelId },
     /// Remove several panels as one undo step.
-    DeletePanels {
-        ids: Vec<PanelId>,
-    },
-    RenamePanel {
-        id: PanelId,
-        name: String,
-    },
+    DeletePanels { ids: Vec<PanelId> },
+    RenamePanel { id: PanelId, name: String },
     /// Move several panels by the same distance. The first is the one being
     /// dragged: with `snap` it is the one that lines up with things. Panels
     /// that hold on to a floor or to walls follow those instead.
@@ -275,13 +212,9 @@ pub enum Request {
     },
     /// Make a copy of a panel in the same place, ready to be moved. This
     /// begins a drag: moving the copy with `in_drag` set is the same undo step.
-    CopyPanel {
-        id: PanelId,
-    },
+    CopyPanel { id: PanelId },
     /// Enter a license key.
-    EnterLicense {
-        key: String,
-    },
+    EnterLicense { key: String },
     /// Forget the license key, for moving it to another computer.
     RemoveLicense,
     /// A drag has finished: the next one is its own undo step.
@@ -313,29 +246,17 @@ impl App {
     /// record from the app's data folder.
     pub fn start() -> Self {
         let folder = crate::license::data_folder();
-        let license = LicenseStore::open(
-            folder.as_deref(),
-            crate::license::PUBLIC_KEYS,
-            Date::today(),
-        );
+        let license = LicenseStore::open(folder.as_deref(), crate::license::PUBLIC_KEYS, Date::today());
         App::with(license, Date::today, crate::license::release_date())
     }
 
     /// Start with a given license record, clock and release date.
     pub fn with(license: LicenseStore, today: fn() -> Date, released: Date) -> Self {
-        App {
-            design: new_design(),
-            license,
-            today,
-            released,
-        }
+        App { design: new_design(), license, today, released }
     }
 
     pub fn snapshot(&self) -> AppSnapshot {
-        AppSnapshot {
-            design: self.design.snapshot(),
-            license: self.standing(),
-        }
+        AppSnapshot { design: self.design.snapshot(), license: self.standing() }
     }
 
     fn standing(&self) -> Standing {
@@ -347,9 +268,7 @@ impl App {
     pub fn request(&mut self, request: Request) -> Result<AppSnapshot, String> {
         match request {
             Request::EnterLicense { key } => {
-                self.license
-                    .enter(&key)
-                    .map_err(|problem| problem.to_string())?;
+                self.license.enter(&key).map_err(|problem| problem.to_string())?;
             }
             Request::RemoveLicense => self.license.remove(),
             Request::Export { .. } if !self.standing().may_export() => {
@@ -358,10 +277,7 @@ impl App {
             design_request => {
                 // The design's own answer may carry what a move snapped to.
                 let design = self.design.request(design_request)?;
-                return Ok(AppSnapshot {
-                    design,
-                    license: self.standing(),
-                });
+                return Ok(AppSnapshot { design, license: self.standing() });
             }
         }
         Ok(self.snapshot())
@@ -376,16 +292,11 @@ pub fn new_design() -> History {
         name: "Birch ply".into(),
         thickness: 3.0,
         kerf: 0.15,
-        sheet: SheetSize {
-            width: 600.0,
-            length: 400.0,
-        },
+        sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
     };
-    document
-        .apply(Edit::add(Item::Material(birch)))
-        .expect("the starting material is valid");
+    document.apply(Edit::add(Item::Material(birch))).expect("the starting material is valid");
     History::new(document)
 }
 
@@ -429,14 +340,10 @@ impl History {
                 }
                 Err(problem) => Err(file_error("open", &path, problem)),
             },
-            Request::Save { path } => self
-                .save_to(&path)
-                .map_err(|problem| file_error("save", &path, problem)),
-            Request::Export { path, format } => {
-                crate::export::write(&flat(self.document()), &path, format)
-                    .map(|_| ())
-                    .map_err(|problem| export_error(&path, problem))
-            }
+            Request::Save { path } => self.save_to(&path).map_err(|problem| file_error("save", &path, problem)),
+            Request::Export { path, format } => crate::export::write(&flat(self.document()), &path, format)
+                .map(|_| ())
+                .map_err(|problem| export_error(&path, problem)),
             Request::Undo => {
                 self.undo();
                 Ok(())
@@ -445,116 +352,45 @@ impl History {
                 self.redo();
                 Ok(())
             }
-            Request::SetMaterialNumbers {
-                id,
-                thickness,
-                kerf,
-            } => self
-                .set_material_numbers(id, thickness, kerf)
-                .map_err(Into::into),
-            Request::SetMaterialClearance { id, clearance } => self
-                .set_material_clearance(id, clearance)
-                .map_err(Into::into),
-            Request::SetJoint {
-                a,
-                b,
-                kind,
-                finger_width,
-                finger_count,
-            } => self.set_joint(a, b, kind, finger_width, finger_count),
-            Request::SetJoints {
-                joints,
-                kind,
-                finger_width,
-                finger_count,
-            } => self.set_joints(&joints, kind, finger_width, finger_count),
-            Request::SetMaterialSheet { id, width, length } => self
-                .set_material_sheet(id, width, length)
-                .map_err(Into::into),
+            Request::SetMaterialNumbers { id, thickness, kerf } => {
+                self.set_material_numbers(id, thickness, kerf).map_err(Into::into)
+            }
+            Request::SetMaterialClearance { id, clearance } => {
+                self.set_material_clearance(id, clearance).map_err(Into::into)
+            }
+            Request::SetJoint { a, b, kind, finger_width, finger_count } => {
+                self.set_joint(a, b, kind, finger_width, finger_count)
+            }
+            Request::SetJoints { joints, kind, finger_width, finger_count } => {
+                self.set_joints(&joints, kind, finger_width, finger_count)
+            }
+            Request::SetMaterialSheet { id, width, length } => {
+                self.set_material_sheet(id, width, length).map_err(Into::into)
+            }
             Request::SetDisplayUnits { units } => self.set_display_units(units).map_err(Into::into),
             Request::AddPanel { a, b, plane } => self.add_panel_on(plane, a, b).map(|_| ()),
-            Request::AddBox {
-                a,
-                b,
-                height,
-                floor,
-                raised,
-            } => self
-                .add_box(BoxShape {
-                    a,
-                    b,
-                    height,
-                    floor,
-                    raised,
-                })
-                .map(|_| ()),
-            Request::SetBox {
-                panels,
-                a,
-                b,
-                height,
-                floor,
-                raised,
-                in_drag,
-            } => self.set_box(
-                panels,
-                BoxShape {
-                    a,
-                    b,
-                    height,
-                    floor,
-                    raised,
-                },
-                in_drag,
-            ),
-            Request::AddFloor { a, b } => self.add_floor(a, b).map(|_| ()),
-            Request::AddWalls {
-                floor,
-                edges,
-                height,
-            } => self.add_walls(floor, &edges, height).map(|_| ()),
-            Request::SetWallsHeight {
-                panels,
-                height,
-                in_drag,
-            } => self.set_walls_height(&panels, height, in_drag),
-            Request::AddDivider { from, point, far } => {
-                self.add_divider_reaching(from, point, far).map(|_| ())
+            Request::AddBox { a, b, height, floor, raised } => {
+                self.add_box(BoxShape { a, b, height, floor, raised }).map(|_| ())
             }
-            Request::SetDividerAt {
-                id,
-                at,
-                snap,
-                in_drag,
-            } => self
-                .set_divider_at(id, at, snap, in_drag)
-                .map(|found| snaps = found),
-            Request::SetDividerPlace {
-                id,
-                distance,
-                keep_share,
-            } => self.set_divider_place(id, distance, keep_share),
+            Request::SetBox { panels, a, b, height, floor, raised, in_drag } => {
+                self.set_box(panels, BoxShape { a, b, height, floor, raised }, in_drag)
+            }
+            Request::AddFloor { a, b } => self.add_floor(a, b).map(|_| ()),
+            Request::AddWalls { floor, edges, height } => self.add_walls(floor, &edges, height).map(|_| ()),
+            Request::SetWallsHeight { panels, height, in_drag } => self.set_walls_height(&panels, height, in_drag),
+            Request::AddDivider { from, point, far } => self.add_divider_reaching(from, point, far).map(|_| ()),
+            Request::SetDividerAt { id, at, snap, in_drag } => self.set_divider_at(id, at, snap, in_drag).map(|found| snaps = found),
+            Request::SetDividerPlace { id, distance, keep_share } => self.set_divider_place(id, distance, keep_share),
             Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
-            Request::MovePanelEdge {
-                id,
-                edge,
-                to,
-                in_drag,
-            } => self.move_panel_edge(id, edge, to, in_drag),
+            Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
             Request::DeletePanels { ids } => self.delete_panels(&ids),
             Request::RenamePanel { id, name } => self.rename_panel(id, &name),
-            Request::MovePanels {
-                ids,
-                by,
-                snap,
-                in_drag,
-            } => {
+            Request::MovePanels { ids, by, snap, in_drag } => {
                 let by = match (snap, ids.first()) {
                     (Some(reach), Some(&first)) if reach.is_finite() && reach > 0.0 => {
-                        let (snapped, found) =
-                            snap_move(self.document(), first, by, &[0, 1], reach);
+                        let (snapped, found) = snap_move(self.document(), first, by, &[0, 1], reach);
                         // Lining up with another panel of the same group means nothing.
                         if found.iter().any(|s| ids.contains(&s.panel)) {
                             by
@@ -568,20 +404,10 @@ impl History {
                 self.move_panels(&ids, by, in_drag)
             }
             // A divider held between two panels can only slide along them.
-            Request::MovePanel {
-                id,
-                by,
-                snap,
-                in_drag,
-            } if span_of(self.document(), id).is_some() => self
-                .slide_divider(id, by, snap, in_drag)
-                .map(|found| snaps = found),
-            Request::MovePanel {
-                id,
-                by,
-                snap,
-                in_drag,
-            } => {
+            Request::MovePanel { id, by, snap, in_drag } if span_of(self.document(), id).is_some() => {
+                self.slide_divider(id, by, snap, in_drag).map(|found| snaps = found)
+            }
+            Request::MovePanel { id, by, snap, in_drag } => {
                 let by = match snap {
                     // Only sideways moves snap; a typed distance is taken as given.
                     Some(reach) if reach.is_finite() && reach > 0.0 => {
@@ -595,9 +421,7 @@ impl History {
             }
             Request::CopyPanel { id } => self.copy_panel(id).map(|_| ()),
             // These belong to the app, not to a design; `App::request` answers them.
-            Request::EnterLicense { .. } | Request::RemoveLicense => {
-                Err(SessionError::NotADesignRequest)
-            }
+            Request::EnterLicense { .. } | Request::RemoveLicense => Err(SessionError::NotADesignRequest),
             Request::EndStroke => {
                 self.end_stroke();
                 Ok(())
@@ -607,20 +431,13 @@ impl History {
                 Ok(())
             }
         };
-        done.map(|()| Snapshot {
-            snaps,
-            ..self.snapshot()
-        })
-        .map_err(|problem| problem.to_string())
+        done.map(|()| Snapshot { snaps, ..self.snapshot() }).map_err(|problem| problem.to_string())
     }
 
     pub fn snapshot(&self) -> Snapshot {
         let document = self.document();
         let built = crate::joints::build(document);
-        let file_name = self
-            .file()
-            .and_then(|f| f.file_stem())
-            .map(|n| n.to_string_lossy().into_owned());
+        let file_name = self.file().and_then(|f| f.file_stem()).map(|n| n.to_string_lossy().into_owned());
         Snapshot {
             name: file_name.unwrap_or_else(|| document.name.clone()),
             file: self.file().map(|f| f.to_string_lossy().into_owned()),
@@ -636,12 +453,7 @@ impl History {
     }
 
     /// Set a material's measured thickness and kerf, in millimeters.
-    pub fn set_material_numbers(
-        &mut self,
-        id: MaterialId,
-        thickness: f64,
-        kerf: f64,
-    ) -> Result<(), EditError> {
+    pub fn set_material_numbers(&mut self, id: MaterialId, thickness: f64, kerf: f64) -> Result<(), EditError> {
         let Some(current) = self.document().material(id) else {
             return Err(EditError::NotFound(ItemId::Material(id)));
         };
@@ -653,11 +465,7 @@ impl History {
             (false, true) => "Change kerf",
             _ => "Change material",
         };
-        let changed = Material {
-            thickness,
-            kerf,
-            ..current.clone()
-        };
+        let changed = Material { thickness, kerf, ..current.clone() };
         // A new thickness moves every wall that stands on a floor of this material.
         self.commit(label, None, Edit::Replace(Item::Material(changed)))
     }
@@ -672,12 +480,7 @@ impl History {
     /// Start drawing a rectangular panel on any plane: lying flat, standing
     /// upright, wherever the plane is. `a` and `b` are opposite corners in the
     /// plane's own x and y. Like [`History::add_panel`], this begins a drag.
-    pub fn add_panel_on(
-        &mut self,
-        plane: Plane,
-        a: [f64; 2],
-        b: [f64; 2],
-    ) -> Result<PanelId, SessionError> {
+    pub fn add_panel_on(&mut self, plane: Plane, a: [f64; 2], b: [f64; 2]) -> Result<PanelId, SessionError> {
         let number = 1 + self
             .document()
             .panels
@@ -697,37 +500,22 @@ impl History {
 
     /// `base` if no panel has that name yet, or `base` with the next free number.
     fn fresh_name(&self, base: &str) -> String {
-        let taken =
-            self.document()
-                .panels
-                .iter()
-                .filter_map(|p| match p.name.strip_prefix(base)? {
-                    "" => Some(1),
-                    rest => rest.strip_prefix(' ')?.parse::<u32>().ok(),
-                });
+        let taken = self.document().panels.iter().filter_map(|p| match p.name.strip_prefix(base)? {
+            "" => Some(1),
+            rest => rest.strip_prefix(' ')?.parse::<u32>().ok(),
+        });
         match taken.max() {
             None => base.to_owned(),
             Some(highest) => format!("{base} {}", highest + 1),
         }
     }
 
-    fn add_named(
-        &mut self,
-        name: String,
-        plane: Plane,
-        a: [f64; 2],
-        b: [f64; 2],
-    ) -> Result<PanelId, SessionError> {
+    fn add_named(&mut self, name: String, plane: Plane, a: [f64; 2], b: [f64; 2]) -> Result<PanelId, SessionError> {
         let rect = checked(Rect::spanning(a, b))?;
         if !plane.is_sound() {
             return Err(SessionError::BadPlane);
         }
-        let material = self
-            .document()
-            .materials
-            .first()
-            .ok_or(SessionError::NoMaterial)?
-            .id;
+        let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?.id;
 
         let sketch_id = SketchId(self.allocate_id());
         let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
@@ -750,10 +538,7 @@ impl History {
         let id = panel.id;
         self.apply_opening_stroke(
             "Draw panel",
-            Edit::Group(vec![
-                Edit::add(Item::Sketch(outline)),
-                Edit::add(Item::Panel(panel)),
-            ]),
+            Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(panel))]),
             ItemId::Sketch(sketch_id),
         )?;
         Ok(id)
@@ -764,11 +549,7 @@ impl History {
     /// floor, front wall, back wall, left wall, right wall. This begins a drag:
     /// [`History::set_box`] with `in_drag` set folds into the same undo step.
     pub fn add_box(&mut self, shape: BoxShape) -> Result<[PanelId; 5], SessionError> {
-        let material = self
-            .document()
-            .materials
-            .first()
-            .ok_or(SessionError::NoMaterial)?;
+        let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?;
         let (material, thickness) = (material.id, material.thickness);
         let parts = crate::boxes::parts(&shape, thickness)?;
         // The first box's panels are plainly named; later boxes are numbered.
@@ -788,11 +569,7 @@ impl History {
         let mut ids = [PanelId(0); 5];
         let mut key = None;
         for (i, part) in parts.iter().enumerate() {
-            let name = if number == 1 {
-                part.name.to_owned()
-            } else {
-                format!("{} {number}", part.name)
-            };
+            let name = if number == 1 { part.name.to_owned() } else { format!("{} {number}", part.name) };
             let sketch_id = SketchId(self.allocate_id());
             let sides: [EntityId; 4] = std::array::from_fn(|_| EntityId(self.allocate_id()));
             if i == 0 {
@@ -822,26 +599,12 @@ impl History {
         }
         // Walls that stand on the floor hold on to it: front, back, left, right.
         if shape.floor == FloorFit::Under {
-            for (wall, edge) in [
-                (1, floor_edges[0]),
-                (2, floor_edges[2]),
-                (3, floor_edges[3]),
-                (4, floor_edges[1]),
-            ] {
+            for (wall, edge) in [(1, floor_edges[0]), (2, floor_edges[2]), (3, floor_edges[3]), (4, floor_edges[1])] {
                 let id = AttachmentId(self.allocate_id());
-                edits.push(Edit::add(Item::Attachment(Attachment {
-                    id,
-                    panel: ids[wall],
-                    to: ids[0],
-                    edge,
-                })));
+                edits.push(Edit::add(Item::Attachment(Attachment { id, panel: ids[wall], to: ids[0], edge })));
             }
         }
-        self.apply_opening_stroke(
-            "Draw box",
-            Edit::Group(edits),
-            key.expect("a box has a floor"),
-        )?;
+        self.apply_opening_stroke("Draw box", Edit::Group(edits), key.expect("a box has a floor"))?;
         Ok(ids)
     }
 
@@ -850,18 +613,11 @@ impl History {
     /// underside to the top of the walls. Edges that already have a wall are
     /// passed over. Returns the new walls. This begins a drag:
     /// [`History::set_walls_height`] with `in_drag` set is the same undo step.
-    pub fn add_walls(
-        &mut self,
-        floor: PanelId,
-        edges: &[EntityId],
-        height: f64,
-    ) -> Result<Vec<PanelId>, SessionError> {
+    pub fn add_walls(&mut self, floor: PanelId, edges: &[EntityId], height: f64) -> Result<Vec<PanelId>, SessionError> {
         let document = self.document();
         let base = document.panel(floor).ok_or(SessionError::NoSuchPanel)?;
         let depth = crate::attach::floor_depth(document, floor).ok_or(SessionError::NotAFloor)?;
-        let outline = document
-            .sketch(base.sketch)
-            .ok_or(SessionError::NoSuchPanel)?;
+        let outline = document.sketch(base.sketch).ok_or(SessionError::NoSuchPanel)?;
         let material = base.material;
         let rise = height - depth;
         if !(rise.is_finite() && rise > 0.0) {
@@ -870,10 +626,7 @@ impl History {
         let mut free = Vec::new();
         for &edge in edges {
             let side = side_of(outline, edge).ok_or(SessionError::NoSuchEdge)?;
-            let walled = document
-                .attachments
-                .iter()
-                .any(|a| a.to == floor && a.edge == edge);
+            let walled = document.attachments.iter().any(|a| a.to == floor && a.edge == edge);
             if !walled && !free.iter().any(|(e, _)| *e == edge) {
                 free.push((edge, side));
             }
@@ -895,35 +648,12 @@ impl History {
             let sketch_id = SketchId(self.allocate_id());
             let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
             // Drawn anywhere at the right height; its attachment then puts it in place.
-            let drawn = Sketch::rectangle(
-                sketch_id,
-                format!("{name} outline"),
-                Plane::facing_front(0.0),
-                [0.0, 0.0],
-                1.0,
-                rise,
-                sides,
-            );
-            let wall = Panel {
-                id: PanelId(self.allocate_id()),
-                name,
-                sketch: sketch_id,
-                material,
-                thickness_side: ThicknessSide::Positive,
-            };
-            let held = Attachment {
-                id: AttachmentId(self.allocate_id()),
-                panel: wall.id,
-                to: floor,
-                edge,
-            };
+            let drawn = Sketch::rectangle(sketch_id, format!("{name} outline"), Plane::facing_front(0.0), [0.0, 0.0], 1.0, rise, sides);
+            let wall = Panel { id: PanelId(self.allocate_id()), name, sketch: sketch_id, material, thickness_side: ThicknessSide::Positive };
+            let held = Attachment { id: AttachmentId(self.allocate_id()), panel: wall.id, to: floor, edge };
             walls.push(wall.id);
             key.get_or_insert(ItemId::Sketch(sketch_id));
-            edits.extend([
-                Edit::add(Item::Sketch(drawn)),
-                Edit::add(Item::Panel(wall)),
-                Edit::add(Item::Attachment(held)),
-            ]);
+            edits.extend([Edit::add(Item::Sketch(drawn)), Edit::add(Item::Panel(wall)), Edit::add(Item::Attachment(held))]);
         }
         self.end_stroke();
         self.commit("Raise walls", key, Edit::Group(edits))?;
@@ -932,23 +662,15 @@ impl History {
 
     /// Give walls that stand on a floor a new box height: from the floor's
     /// underside to the top of each wall.
-    pub fn set_walls_height(
-        &mut self,
-        walls: &[PanelId],
-        height: f64,
-        in_drag: bool,
-    ) -> Result<(), SessionError> {
+    pub fn set_walls_height(&mut self, walls: &[PanelId], height: f64, in_drag: bool) -> Result<(), SessionError> {
         let document = self.document();
         let mut edits = Vec::new();
         let mut key = None;
         for &id in walls {
             let wall = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
-            let sketch = document
-                .sketch(wall.sketch)
-                .ok_or(SessionError::NoSuchPanel)?;
+            let sketch = document.sketch(wall.sketch).ok_or(SessionError::NoSuchPanel)?;
             let attachment = attachment_of(document, id).ok_or(SessionError::NotAFloor)?;
-            let depth = crate::attach::floor_depth(document, attachment.to)
-                .ok_or(SessionError::NotAFloor)?;
+            let depth = crate::attach::floor_depth(document, attachment.to).ok_or(SessionError::NotAFloor)?;
             let rise = height - depth;
             if !(rise.is_finite() && rise > 0.0) {
                 return Err(BoxError::TooLow.into());
@@ -956,24 +678,15 @@ impl History {
             let now = rect_of(sketch).ok_or(SessionError::NotRectangular)?;
             key.get_or_insert(ItemId::Sketch(sketch.id));
             if now.length() != rise {
-                let taller = Rect {
-                    min: now.min,
-                    max: [now.max[0], now.min[1] + rise],
-                };
-                edits.push(Edit::Replace(Item::Sketch(
-                    reshaped(sketch, taller).ok_or(SessionError::NotRectangular)?,
-                )));
+                let taller = Rect { min: now.min, max: [now.max[0], now.min[1] + rise] };
+                edits.push(Edit::Replace(Item::Sketch(reshaped(sketch, taller).ok_or(SessionError::NotRectangular)?)));
             }
         }
         let Some(key) = key else { return Ok(()) };
         if edits.is_empty() {
             return Ok(());
         }
-        Ok(self.commit(
-            "Change wall height",
-            in_drag.then_some(key),
-            Edit::Group(edits),
-        )?)
+        Ok(self.commit("Change wall height", in_drag.then_some(key), Edit::Group(edits))?)
     }
 
     /// Stand a divider against an upright panel, reaching across to the
@@ -988,12 +701,7 @@ impl History {
     /// Stand a divider as [`History::add_divider`] does. With `far` it reaches
     /// to the farthest panel facing the pressed one instead of the nearest, and
     /// crosses whatever stands between, to be joined to each with a half-lap.
-    pub fn add_divider_reaching(
-        &mut self,
-        from: PanelId,
-        point: [f64; 3],
-        far: bool,
-    ) -> Result<PanelId, SessionError> {
+    pub fn add_divider_reaching(&mut self, from: PanelId, point: [f64; 3], far: bool) -> Result<PanelId, SessionError> {
         let document = self.document();
         let pressed = document.panel(from).ok_or(SessionError::NoSuchPanel)?;
         let wall = crate::joints::solid_of(document, from).ok_or(SessionError::NotAWall)?;
@@ -1002,16 +710,12 @@ impl History {
         }
         let (n, across) = (wall.normal, 1 - wall.normal);
         // Panels that face the pressed one, with the pressed point between their ends.
-        let facing = document
-            .panels
-            .iter()
-            .filter(|p| p.id != from)
-            .filter_map(|p| {
-                let other = crate::joints::solid_of(document, p.id)?;
-                let level = other.lo[2] < wall.hi[2] && other.hi[2] > wall.lo[2];
-                let beside = other.lo[across] <= point[across] && point[across] <= other.hi[across];
-                (other.normal == n && level && beside).then_some((p.id, other))
-            });
+        let facing = document.panels.iter().filter(|p| p.id != from).filter_map(|p| {
+            let other = crate::joints::solid_of(document, p.id)?;
+            let level = other.lo[2] < wall.hi[2] && other.hi[2] > wall.lo[2];
+            let beside = other.lo[across] <= point[across] && point[across] <= other.hi[across];
+            (other.normal == n && level && beside).then_some((p.id, other))
+        });
         // The one to reach on each side; the pressed face's side is tried first.
         let mut behind: Option<(PanelId, f64)> = None;
         let mut ahead: Option<(PanelId, f64)> = None;
@@ -1031,65 +735,29 @@ impl History {
             }
         }
         let front_pressed = point[n] >= (wall.lo[n] + wall.hi[n]) / 2.0;
-        let (first, second) = if front_pressed {
-            (ahead, behind)
-        } else {
-            (behind, ahead)
-        };
+        let (first, second) = if front_pressed { (ahead, behind) } else { (behind, ahead) };
         let (opposite, _) = first.or(second).ok_or(SessionError::NothingOpposite)?;
 
         let material = pressed.material;
-        let thickness = document
-            .material(material)
-            .ok_or(SessionError::NoMaterial)?
-            .thickness;
+        let thickness = document.material(material).ok_or(SessionError::NoMaterial)?.thickness;
         let name = self.fresh_name("Divider");
         let divider = PanelId(self.allocate_id());
-        let room = room_between(self.document(), [from, opposite], divider)
-            .ok_or(SessionError::NothingOpposite)?;
+        let room = room_between(self.document(), [from, opposite], divider).ok_or(SessionError::NothingOpposite)?;
         let rise = room.top - room.foot;
         if rise <= 0.0 || room.far - room.near <= 0.0 || room.to - room.from < thickness {
             return Err(EditError::from(crate::attach::AttachError::NoRoomForDivider).into());
         }
-        let offset = (point[across] - thickness / 2.0 - room.from)
-            .clamp(0.0, room.to - room.from - thickness);
+        let offset = (point[across] - thickness / 2.0 - room.from).clamp(0.0, room.to - room.from - thickness);
 
         let sketch_id = SketchId(self.allocate_id());
         let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
         // Drawn anywhere at the right height; its span then puts it in place.
-        let drawn = Sketch::rectangle(
-            sketch_id,
-            format!("{name} outline"),
-            Plane::facing_front(0.0),
-            [0.0, 0.0],
-            1.0,
-            rise,
-            sides,
-        );
-        let panel = Panel {
-            id: divider,
-            name,
-            sketch: sketch_id,
-            material,
-            thickness_side: ThicknessSide::Positive,
-        };
-        let span = Span {
-            id: AttachmentId(self.allocate_id()),
-            panel: divider,
-            between: [from, opposite],
-            at: Along::Offset(offset),
-        };
+        let drawn = Sketch::rectangle(sketch_id, format!("{name} outline"), Plane::facing_front(0.0), [0.0, 0.0], 1.0, rise, sides);
+        let panel = Panel { id: divider, name, sketch: sketch_id, material, thickness_side: ThicknessSide::Positive };
+        let span = Span { id: AttachmentId(self.allocate_id()), panel: divider, between: [from, opposite], at: Along::Offset(offset) };
         self.end_stroke();
-        let edits = vec![
-            Edit::add(Item::Sketch(drawn)),
-            Edit::add(Item::Panel(panel)),
-            Edit::add(Item::Span(span)),
-        ];
-        self.commit(
-            "Add divider",
-            Some(ItemId::Sketch(sketch_id)),
-            Edit::Group(edits),
-        )?;
+        let edits = vec![Edit::add(Item::Sketch(drawn)), Edit::add(Item::Panel(panel)), Edit::add(Item::Span(span))];
+        self.commit("Add divider", Some(ItemId::Sketch(sketch_id)), Edit::Group(edits))?;
         Ok(divider)
     }
 
@@ -1098,29 +766,18 @@ impl History {
     /// an even share of it, if one is within reach, and keeps that share from
     /// then on; otherwise it keeps its distance from the start of the space.
     /// Returns what it snapped to.
-    pub fn set_divider_at(
-        &mut self,
-        id: PanelId,
-        at: f64,
-        reach: Option<f64>,
-        in_drag: bool,
-    ) -> Result<Vec<Snap>, SessionError> {
+    pub fn set_divider_at(&mut self, id: PanelId, at: f64, reach: Option<f64>, in_drag: bool) -> Result<Vec<Snap>, SessionError> {
         let document = self.document();
         let span = *span_of(document, id).ok_or(SessionError::NotADivider)?;
         let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
-        let thickness = document
-            .material(panel.material)
-            .ok_or(SessionError::NoMaterial)?
-            .thickness;
+        let thickness = document.material(panel.material).ok_or(SessionError::NoMaterial)?.thickness;
         let room = room_between(document, span.between, id).ok_or(SessionError::NotADivider)?;
         if !at.is_finite() {
             return Err(SessionError::BadMove);
         }
         let width = room.to - room.from;
         let mut snaps = Vec::new();
-        let mut place = Along::Offset(
-            (at - thickness / 2.0 - room.from).clamp(0.0, (width - thickness).max(0.0)),
-        );
+        let mut place = Along::Offset((at - thickness / 2.0 - room.from).clamp(0.0, (width - thickness).max(0.0)));
         if let Some(reach) = reach.filter(|r| r.is_finite() && *r > 0.0) {
             // Halves, thirds and so on up to sixths; the nearest wins, and the simplest of equals.
             let mut best: Option<(f64, u32, u32)> = None;
@@ -1136,19 +793,9 @@ impl History {
                 place = Along::Share(f64::from(part) / f64::from(parts));
                 snaps.push(if (part, parts) == (1, 2) {
                     // Centered in its space, which has no name of its own.
-                    Snap {
-                        axis: room.across,
-                        alignment: Alignment::Centered,
-                        panel: span.between[0],
-                        name: String::new(),
-                    }
+                    Snap { axis: room.across, alignment: Alignment::Centered, panel: span.between[0], name: String::new() }
                 } else {
-                    Snap {
-                        axis: room.across,
-                        alignment: Alignment::Even,
-                        panel: span.between[0],
-                        name: format!("{part}/{parts}"),
-                    }
+                    Snap { axis: room.across, alignment: Alignment::Even, panel: span.between[0], name: format!("{part}/{parts}") }
                 });
             }
         }
@@ -1159,29 +806,17 @@ impl History {
     /// Put a divider's nearer face `distance` from the start of its space,
     /// and choose what it keeps when the space changes size: that distance,
     /// or its share of the way across.
-    pub fn set_divider_place(
-        &mut self,
-        id: PanelId,
-        distance: f64,
-        keep_share: bool,
-    ) -> Result<(), SessionError> {
+    pub fn set_divider_place(&mut self, id: PanelId, distance: f64, keep_share: bool) -> Result<(), SessionError> {
         let document = self.document();
         let span = *span_of(document, id).ok_or(SessionError::NotADivider)?;
         let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
-        let thickness = document
-            .material(panel.material)
-            .ok_or(SessionError::NoMaterial)?
-            .thickness;
+        let thickness = document.material(panel.material).ok_or(SessionError::NoMaterial)?.thickness;
         let room = room_between(document, span.between, id).ok_or(SessionError::NotADivider)?;
         let width = room.to - room.from;
         if !distance.is_finite() || distance < 0.0 || distance > width - thickness {
             return Err(SessionError::DividerOutside);
         }
-        let place = if keep_share {
-            Along::Share((distance + thickness / 2.0) / width)
-        } else {
-            Along::Offset(distance)
-        };
+        let place = if keep_share { Along::Share((distance + thickness / 2.0) / width) } else { Along::Offset(distance) };
         self.place_divider(span, place, false)
     }
 
@@ -1189,27 +824,13 @@ impl History {
         if span.at == at {
             return Ok(());
         }
-        let sketch = self
-            .document()
-            .panel(span.panel)
-            .ok_or(SessionError::NoSuchPanel)?
-            .sketch;
+        let sketch = self.document().panel(span.panel).ok_or(SessionError::NoSuchPanel)?.sketch;
         let edit = Edit::Replace(Item::Span(Span { at, ..span }));
-        Ok(self.commit(
-            "Move divider",
-            in_drag.then_some(ItemId::Sketch(sketch)),
-            edit,
-        )?)
+        Ok(self.commit("Move divider", in_drag.then_some(ItemId::Sketch(sketch)), edit)?)
     }
 
     /// Move a divider by the part of `by` that runs along the panels it stands between.
-    fn slide_divider(
-        &mut self,
-        id: PanelId,
-        by: [f64; 3],
-        reach: Option<f64>,
-        in_drag: bool,
-    ) -> Result<Vec<Snap>, SessionError> {
+    fn slide_divider(&mut self, id: PanelId, by: [f64; 3], reach: Option<f64>, in_drag: bool) -> Result<Vec<Snap>, SessionError> {
         if !by.iter().all(|v| v.is_finite()) {
             return Err(SessionError::BadMove);
         }
@@ -1227,27 +848,14 @@ impl History {
     /// Give a box a new outside shape. `panels` are its five panels as
     /// [`History::add_box`] returned them. Each keeps its id and its edges'
     /// ids. With `in_drag` set this is one moment of a drag.
-    pub fn set_box(
-        &mut self,
-        panels: [PanelId; 5],
-        shape: BoxShape,
-        in_drag: bool,
-    ) -> Result<(), SessionError> {
+    pub fn set_box(&mut self, panels: [PanelId; 5], shape: BoxShape, in_drag: bool) -> Result<(), SessionError> {
         let document = self.document();
         let mut sketches = Vec::with_capacity(5);
         for id in panels {
             let panel = document.panel(id).ok_or(SessionError::NoSuchBox)?;
-            sketches.push((
-                panel,
-                document
-                    .sketch(panel.sketch)
-                    .ok_or(SessionError::NoSuchBox)?,
-            ));
+            sketches.push((panel, document.sketch(panel.sketch).ok_or(SessionError::NoSuchBox)?));
         }
-        let thickness = document
-            .material(sketches[0].0.material)
-            .ok_or(SessionError::NoMaterial)?
-            .thickness;
+        let thickness = document.material(sketches[0].0.material).ok_or(SessionError::NoMaterial)?.thickness;
         let parts = crate::boxes::parts(&shape, thickness)?;
         let key = ItemId::Sketch(sketches[0].1.id);
 
@@ -1261,10 +869,7 @@ impl History {
         }
         // A floor that sits inside the walls no longer carries them.
         if shape.floor == FloorFit::Inside {
-            let held = document
-                .attachments
-                .iter()
-                .filter(|a| a.to == panels[0] && panels.contains(&a.panel));
+            let held = document.attachments.iter().filter(|a| a.to == panels[0] && panels.contains(&a.panel));
             edits.extend(held.map(|a| Edit::Remove(ItemId::Attachment(a.id))));
         }
         if edits.is_empty() {
@@ -1280,42 +885,22 @@ impl History {
 
     /// Make a rectangular panel span `a` to `b`. With `in_drag` set, this is one
     /// moment of a drag and the whole drag is a single undo step.
-    pub fn set_panel_rect(
-        &mut self,
-        id: PanelId,
-        a: [f64; 2],
-        b: [f64; 2],
-        in_drag: bool,
-    ) -> Result<(), SessionError> {
+    pub fn set_panel_rect(&mut self, id: PanelId, a: [f64; 2], b: [f64; 2], in_drag: bool) -> Result<(), SessionError> {
         let rect = checked(Rect::spanning(a, b))?;
         self.reshape(id, "Resize panel", in_drag, |_, _| Ok(rect))
     }
 
     /// Set a rectangular panel's width and length, keeping its lowest corner where it is.
-    pub fn set_panel_size(
-        &mut self,
-        id: PanelId,
-        width: f64,
-        length: f64,
-    ) -> Result<(), SessionError> {
+    pub fn set_panel_size(&mut self, id: PanelId, width: f64, length: f64) -> Result<(), SessionError> {
         self.reshape(id, "Resize panel", false, |_, now| {
-            checked(Rect {
-                min: now.min,
-                max: [now.min[0] + width, now.min[1] + length],
-            })
+            checked(Rect { min: now.min, max: [now.min[0] + width, now.min[1] + length] })
         })
     }
 
     /// Push or pull one edge of a rectangular panel so that it passes through
     /// `to`, a point in the panel's own x and y. The edge stops short of the
     /// opposite edge rather than crossing it.
-    pub fn move_panel_edge(
-        &mut self,
-        id: PanelId,
-        edge: EntityId,
-        to: [f64; 2],
-        in_drag: bool,
-    ) -> Result<(), SessionError> {
+    pub fn move_panel_edge(&mut self, id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool) -> Result<(), SessionError> {
         if !(to[0].is_finite() && to[1].is_finite()) {
             return Err(SessionError::TooSmall("size"));
         }
@@ -1338,9 +923,7 @@ impl History {
     ) -> Result<(), SessionError> {
         let document = self.document();
         let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
-        let sketch = document
-            .sketch(panel.sketch)
-            .ok_or(SessionError::NoSuchPanel)?;
+        let sketch = document.sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
         let now = rect_of(sketch).ok_or(SessionError::NotRectangular)?;
         let wanted = target(sketch, now)?;
         if wanted == now {
@@ -1349,10 +932,7 @@ impl History {
         let key = ItemId::Sketch(sketch.id);
         // A divider held between two panels can only change height, at its top edge.
         let wanted = match span_of(document, id) {
-            Some(_) => Rect {
-                min: now.min,
-                max: [now.max[0], wanted.max[1].max(now.min[1] + SMALLEST_DRAGGED)],
-            },
+            Some(_) => Rect { min: now.min, max: [now.max[0], wanted.max[1].max(now.min[1] + SMALLEST_DRAGGED)] },
             None => wanted,
         };
         if wanted == now {
@@ -1364,36 +944,23 @@ impl History {
                 Some(edit) => edit,
                 None => return Ok(()),
             },
-            None => Edit::Replace(Item::Sketch(
-                reshaped(sketch, wanted).ok_or(SessionError::NotRectangular)?,
-            )),
+            None => Edit::Replace(Item::Sketch(reshaped(sketch, wanted).ok_or(SessionError::NotRectangular)?)),
         };
         Ok(self.commit(label, in_drag.then_some(key), edit)?)
     }
 
     /// A change asked of an attached wall, as an edit to its floor and to the
     /// wall's own height. `None` if it changes nothing.
-    fn through_floor(
-        &self,
-        attachment: &Attachment,
-        sketch: &Sketch,
-        now: Rect,
-        wanted: Rect,
-        out: f64,
-    ) -> Option<Edit> {
+    fn through_floor(&self, attachment: &Attachment, sketch: &Sketch, now: Rect, wanted: Rect, out: f64) -> Option<Edit> {
         let document = self.document();
-        let (floor_rect, height) =
-            floor_for_wall(document, attachment, wanted, out, SMALLEST_DRAGGED)?;
+        let (floor_rect, height) = floor_for_wall(document, attachment, wanted, out, SMALLEST_DRAGGED)?;
         let mut edits = Vec::new();
         let floor = floor_redrawn(document, attachment.to, floor_rect)?;
         if document.sketch(floor.id) != Some(&floor) {
             edits.push(Edit::Replace(Item::Sketch(floor)));
         }
         if height != now.length() {
-            let taller = Rect {
-                min: now.min,
-                max: [now.max[0], now.min[1] + height],
-            };
+            let taller = Rect { min: now.min, max: [now.max[0], now.min[1] + height] };
             edits.push(Edit::Replace(Item::Sketch(reshaped(sketch, taller)?)));
         }
         (!edits.is_empty()).then_some(Edit::Group(edits))
@@ -1418,25 +985,15 @@ impl History {
     }
 
     /// Set the extra room cut into a material's slots and notches, in millimeters.
-    pub fn set_material_clearance(
-        &mut self,
-        id: MaterialId,
-        clearance: f64,
-    ) -> Result<(), EditError> {
+    pub fn set_material_clearance(&mut self, id: MaterialId, clearance: f64) -> Result<(), EditError> {
         let Some(current) = self.document().material(id) else {
             return Err(EditError::NotFound(ItemId::Material(id)));
         };
         if current.joint_clearance == clearance {
             return Ok(());
         }
-        let changed = Material {
-            joint_clearance: clearance,
-            ..current.clone()
-        };
-        self.apply(
-            "Change joint clearance",
-            Edit::Replace(Item::Material(changed)),
-        )
+        let changed = Material { joint_clearance: clearance, ..current.clone() };
+        self.apply("Change joint clearance", Edit::Replace(Item::Material(changed)))
     }
 
     /// Choose how two panels that meet are joined: the kind of joint and,
@@ -1481,38 +1038,21 @@ impl History {
                 .iter()
                 .find(|j| (j.panels == [a, b]) || (j.panels == [b, a]))
                 .ok_or(SessionError::NoSuchJoint)?;
-            let mut ends = [0, 1].map(|i| JointEnd {
-                panel: met.panels[i],
-                edge: met.edges[i],
-            });
+            let mut ends = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
             // Where panels cross, the order asked for is the choice: the first is slotted from above.
             if met.meeting == crate::joints::Meeting::Cross && met.panels != [a, b] {
                 ends.swap(0, 1);
             }
             match self.document().joint_between(a, b).cloned() {
                 Some(old) => {
-                    let new = Joint {
-                        id: old.id,
-                        a: ends[0],
-                        b: ends[1],
-                        kind,
-                        finger_width,
-                        finger_count,
-                    };
+                    let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count };
                     if new != old {
                         edits.push(Edit::Replace(Item::Joint(new)));
                     }
                 }
                 None => {
                     let id = JointId(self.allocate_id());
-                    edits.push(Edit::add(Item::Joint(Joint {
-                        id,
-                        a: ends[0],
-                        b: ends[1],
-                        kind,
-                        finger_width,
-                        finger_count,
-                    })));
+                    edits.push(Edit::add(Item::Joint(Joint { id, a: ends[0], b: ends[1], kind, finger_width, finger_count })));
                 }
             }
         }
@@ -1525,20 +1065,12 @@ impl History {
 
     /// Move a panel through space without turning it. Its joints are worked
     /// out afresh from wherever it ends up.
-    pub fn move_panel(
-        &mut self,
-        id: PanelId,
-        by: [f64; 3],
-        in_drag: bool,
-    ) -> Result<(), SessionError> {
+    pub fn move_panel(&mut self, id: PanelId, by: [f64; 3], in_drag: bool) -> Result<(), SessionError> {
         if !by.iter().all(|v| v.is_finite()) {
             return Err(SessionError::BadMove);
         }
         let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
-        let sketch = self
-            .document()
-            .sketch(panel.sketch)
-            .ok_or(SessionError::NoSuchPanel)?;
+        let sketch = self.document().sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
         if by == [0.0; 3] {
             return Ok(());
         }
@@ -1549,9 +1081,7 @@ impl History {
         let edit = match attachment_of(self.document(), id) {
             // A wall on a floor can only go in or out, and takes the floor's edge with it.
             Some(attachment) => {
-                let Some(side) = side_of_attachment(self.document(), attachment) else {
-                    return Ok(());
-                };
+                let Some(side) = side_of_attachment(self.document(), attachment) else { return Ok(()) };
                 let (axis, direction) = outward(side);
                 let now = rect_of(sketch).ok_or(SessionError::NotRectangular)?;
                 match self.through_floor(attachment, sketch, now, now, by[axis] * direction) {
@@ -1573,16 +1103,8 @@ impl History {
     /// Make a copy of a panel exactly where the original is, with its own
     /// outline, and return it. This begins a drag on the copy.
     pub fn copy_panel(&mut self, id: PanelId) -> Result<PanelId, SessionError> {
-        let panel = self
-            .document()
-            .panel(id)
-            .ok_or(SessionError::NoSuchPanel)?
-            .clone();
-        let mut outline = self
-            .document()
-            .sketch(panel.sketch)
-            .ok_or(SessionError::NoSuchPanel)?
-            .clone();
+        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?.clone();
+        let mut outline = self.document().sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?.clone();
         // "Divider" is copied as "Divider 2", then "Divider 3".
         let base = match panel.name.rsplit_once(' ') {
             Some((base, number)) if number.parse::<u32>().is_ok() => base.to_owned(),
@@ -1605,25 +1127,13 @@ impl History {
         for entity in &mut outline.entities {
             entity.id = EntityId(self.allocate_id());
         }
-        let copy = Panel {
-            id: PanelId(self.allocate_id()),
-            name,
-            sketch: outline.id,
-            ..panel
-        };
+        let copy = Panel { id: PanelId(self.allocate_id()), name, sketch: outline.id, ..panel };
         let (copy_id, key) = (copy.id, ItemId::Sketch(outline.id));
-        let mut edits = vec![
-            Edit::add(Item::Sketch(outline)),
-            Edit::add(Item::Panel(copy)),
-        ];
+        let mut edits = vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(copy))];
         // A copy of a divider runs between the same two panels, and slides along them.
         if let Some(span) = span_of(self.document(), id).copied() {
             let id = AttachmentId(self.allocate_id());
-            edits.push(Edit::add(Item::Span(Span {
-                id,
-                panel: copy_id,
-                ..span
-            })));
+            edits.push(Edit::add(Item::Span(Span { id, panel: copy_id, ..span })));
         }
         self.apply_opening_stroke("Copy panel", Edit::Group(edits), key)?;
         Ok(copy_id)
@@ -1649,45 +1159,25 @@ impl History {
             return Ok(());
         }
         let gone = |id: &PanelId| going.contains(id);
-        let joints = document
-            .joints
-            .iter()
-            .filter(|j| gone(&j.a.panel) || gone(&j.b.panel));
+        let joints = document.joints.iter().filter(|j| gone(&j.a.panel) || gone(&j.b.panel));
         let mut edits: Vec<Edit> = joints.map(|j| Edit::Remove(ItemId::Joint(j.id))).collect();
         // A deleted wall lets go of its floor; a deleted floor lets go of its walls, which stay.
-        let held = document
-            .attachments
-            .iter()
-            .filter(|a| gone(&a.panel) || gone(&a.to));
+        let held = document.attachments.iter().filter(|a| gone(&a.panel) || gone(&a.to));
         edits.extend(held.map(|a| Edit::Remove(ItemId::Attachment(a.id))));
         // A deleted divider lets go; so does a divider that ran to a deleted panel, and it stays.
-        let spans = document
-            .spans
-            .iter()
-            .filter(|s| gone(&s.panel) || s.between.iter().any(gone));
+        let spans = document.spans.iter().filter(|s| gone(&s.panel) || s.between.iter().any(gone));
         edits.extend(spans.map(|s| Edit::Remove(ItemId::Span(s.id))));
         let mut sketches: Vec<SketchId> = Vec::new();
         for &id in &going {
             edits.push(Edit::Remove(ItemId::Panel(id)));
             let sketch = document.panel(id).expect("checked above").sketch;
-            let still_used = document
-                .panels
-                .iter()
-                .any(|p| !gone(&p.id) && p.sketch == sketch);
+            let still_used = document.panels.iter().any(|p| !gone(&p.id) && p.sketch == sketch);
             if !still_used && !sketches.contains(&sketch) {
                 sketches.push(sketch);
             }
         }
-        edits.extend(
-            sketches
-                .into_iter()
-                .map(|sketch| Edit::Remove(ItemId::Sketch(sketch))),
-        );
-        let label = if going.len() == 1 {
-            "Delete panel"
-        } else {
-            "Delete panels"
-        };
+        edits.extend(sketches.into_iter().map(|sketch| Edit::Remove(ItemId::Sketch(sketch))));
+        let label = if going.len() == 1 { "Delete panel" } else { "Delete panels" };
         Ok(self.commit(label, None, Edit::Group(edits))?)
     }
 
@@ -1702,18 +1192,10 @@ impl History {
             return Ok(());
         }
         // Parts are told apart by name on the cut sheet and in warnings.
-        if self
-            .document()
-            .panels
-            .iter()
-            .any(|other| other.id != id && other.name == name)
-        {
+        if self.document().panels.iter().any(|other| other.id != id && other.name == name) {
             return Err(SessionError::NameTaken(name.to_owned()));
         }
-        let renamed = Panel {
-            name: name.to_owned(),
-            ..panel.clone()
-        };
+        let renamed = Panel { name: name.to_owned(), ..panel.clone() };
         Ok(self.apply("Rename panel", Edit::Replace(Item::Panel(renamed)))?)
     }
 
@@ -1721,12 +1203,7 @@ impl History {
     /// stand on a floor or between walls are left to follow whatever they
     /// hold on to: only the free panels among `ids` are moved. The first of
     /// `ids` names the drag when `in_drag` is set.
-    pub fn move_panels(
-        &mut self,
-        ids: &[PanelId],
-        by: [f64; 3],
-        in_drag: bool,
-    ) -> Result<(), SessionError> {
+    pub fn move_panels(&mut self, ids: &[PanelId], by: [f64; 3], in_drag: bool) -> Result<(), SessionError> {
         if !by.iter().all(|v| v.is_finite()) {
             return Err(SessionError::BadMove);
         }
@@ -1736,9 +1213,7 @@ impl History {
         let mut moved: Vec<SketchId> = Vec::new();
         for &id in ids {
             let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
-            let sketch = document
-                .sketch(panel.sketch)
-                .ok_or(SessionError::NoSuchPanel)?;
+            let sketch = document.sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
             key.get_or_insert(ItemId::Sketch(sketch.id));
             let held = attachment_of(document, id).is_some() || span_of(document, id).is_some();
             if held || moved.contains(&sketch.id) {
@@ -1760,22 +1235,14 @@ impl History {
 
     /// Set the size of the sheets a material comes in, in millimeters. The flat
     /// parts are laid out again to suit.
-    pub fn set_material_sheet(
-        &mut self,
-        id: MaterialId,
-        width: f64,
-        length: f64,
-    ) -> Result<(), EditError> {
+    pub fn set_material_sheet(&mut self, id: MaterialId, width: f64, length: f64) -> Result<(), EditError> {
         let Some(current) = self.document().material(id) else {
             return Err(EditError::NotFound(ItemId::Material(id)));
         };
         if current.sheet.width == width && current.sheet.length == length {
             return Ok(());
         }
-        let changed = Material {
-            sheet: SheetSize { width, length },
-            ..current.clone()
-        };
+        let changed = Material { sheet: SheetSize { width, length }, ..current.clone() };
         self.apply("Change sheet size", Edit::Replace(Item::Material(changed)))
     }
 
@@ -1788,31 +1255,15 @@ impl History {
     }
 }
 
-fn file_error(
-    doing: &'static str,
-    path: &std::path::Path,
-    problem: crate::file::FileError,
-) -> SessionError {
-    let file = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned();
+fn file_error(doing: &'static str, path: &std::path::Path, problem: crate::file::FileError) -> SessionError {
+    let file = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
     use std::io::ErrorKind;
     let problem = match &problem {
-        crate::file::FileError::Io(e) if e.kind() == ErrorKind::NotFound => {
-            "the file or folder was not found".to_owned()
-        }
-        crate::file::FileError::Io(e) if e.kind() == ErrorKind::PermissionDenied => {
-            "permission was denied".to_owned()
-        }
+        crate::file::FileError::Io(e) if e.kind() == ErrorKind::NotFound => "the file or folder was not found".to_owned(),
+        crate::file::FileError::Io(e) if e.kind() == ErrorKind::PermissionDenied => "permission was denied".to_owned(),
         other => other.to_string(),
     };
-    SessionError::File {
-        doing,
-        file,
-        problem,
-    }
+    SessionError::File { doing, file, problem }
 }
 
 fn export_error(path: &std::path::Path, problem: crate::export::ExportError) -> SessionError {
@@ -1842,12 +1293,7 @@ mod tests {
     use crate::sample;
 
     fn open() -> History {
-        History::new(
-            sample::one_panel(200.0, 120.0, 3.0, 0.15)
-                .unwrap()
-                .document()
-                .clone(),
-        )
+        History::new(sample::one_panel(200.0, 120.0, 3.0, 0.15).unwrap().document().clone())
     }
 
     #[test]
@@ -1901,33 +1347,15 @@ mod tests {
     fn bad_numbers_are_refused_with_a_reason() {
         let mut h = open();
         let id = h.document().materials[0].id;
-        for (thickness, kerf) in [
-            (0.0, 0.15),
-            (-3.0, 0.15),
-            (3.0, -0.1),
-            (f64::NAN, 0.15),
-            (3.0, f64::INFINITY),
-        ] {
+        for (thickness, kerf) in [(0.0, 0.15), (-3.0, 0.15), (3.0, -0.1), (f64::NAN, 0.15), (3.0, f64::INFINITY)] {
             let problem = h.set_material_numbers(id, thickness, kerf).unwrap_err();
-            assert!(
-                matches!(problem, EditError::Invalid(ModelError::BadNumber { .. })),
-                "{thickness}, {kerf}"
-            );
+            assert!(matches!(problem, EditError::Invalid(ModelError::BadNumber { .. })), "{thickness}, {kerf}");
         }
-        let message = h
-            .set_material_numbers(id, 0.0, 0.15)
-            .unwrap_err()
-            .to_string();
+        let message = h.set_material_numbers(id, 0.0, 0.15).unwrap_err().to_string();
         assert_eq!(message, "Material thickness must be greater than zero");
-        let message = h
-            .set_material_numbers(id, 3.0, -1.0)
-            .unwrap_err()
-            .to_string();
+        let message = h.set_material_numbers(id, 3.0, -1.0).unwrap_err().to_string();
         assert_eq!(message, "Material kerf must be zero or more");
-        assert!(matches!(
-            h.set_material_numbers(MaterialId(99), 3.0, 0.1),
-            Err(EditError::NotFound(_))
-        ));
+        assert!(matches!(h.set_material_numbers(MaterialId(99), 3.0, 0.1), Err(EditError::NotFound(_))));
         assert!(!h.can_undo());
     }
 
@@ -1943,13 +1371,7 @@ mod tests {
     }
 
     fn size(h: &History, id: PanelId) -> [f64; 2] {
-        h.snapshot()
-            .scene
-            .panels
-            .iter()
-            .find(|p| p.id == id)
-            .unwrap()
-            .size
+        h.snapshot().scene.panels.iter().find(|p| p.id == id).unwrap().size
     }
 
     #[test]
@@ -1983,10 +1405,7 @@ mod tests {
             let id = h.add_panel([0.0, 0.0], b).unwrap();
             let p = h.snapshot().scene.panels[0].clone();
             assert_eq!(p.size, [50.0, 30.0]);
-            assert!(
-                crate::outline::signed_area(&p.outline) > 0.0,
-                "{b:?} is not counter-clockwise"
-            );
+            assert!(crate::outline::signed_area(&p.outline) > 0.0, "{b:?} is not counter-clockwise");
             assert_eq!(p.id, id);
         }
     }
@@ -1995,8 +1414,7 @@ mod tests {
     fn escaping_a_drag_removes_the_half_drawn_panel() {
         let mut h = new_design();
         let id = h.add_panel([0.0, 0.0], [5.0, 5.0]).unwrap();
-        h.set_panel_rect(id, [0.0, 0.0], [80.0, 40.0], true)
-            .unwrap();
+        h.set_panel_rect(id, [0.0, 0.0], [80.0, 40.0], true).unwrap();
         assert!(h.cancel_stroke());
         assert!(h.snapshot().scene.panels.is_empty());
         assert!(!h.can_undo() && !h.can_redo() && !h.is_modified());
@@ -2018,23 +1436,13 @@ mod tests {
         let mut h = new_design();
         let id = h.add_panel([10.0, 20.0], [60.0, 50.0]).unwrap();
         h.end_stroke();
-        let edges_before: Vec<EntityId> = h.snapshot().scene.panels[0]
-            .edges
-            .iter()
-            .map(|e| e.id)
-            .collect();
+        let edges_before: Vec<EntityId> = h.snapshot().scene.panels[0].edges.iter().map(|e| e.id).collect();
         for (w, d) in [(200.0, 120.0), (0.5, 0.5), (25.4, 1219.2), (3.0, 3.0)] {
             h.set_panel_size(id, w, d).unwrap();
             let p = h.snapshot().scene.panels[0].clone();
-            assert!(
-                (p.size[0] - w).abs() < 1e-9 && (p.size[1] - d).abs() < 1e-9,
-                "{w} × {d}"
-            );
+            assert!((p.size[0] - w).abs() < 1e-9 && (p.size[1] - d).abs() < 1e-9, "{w} × {d}");
             assert_eq!(p.outline[0], [10.0, 20.0]);
-            assert_eq!(
-                p.edges.iter().map(|e| e.id).collect::<Vec<_>>(),
-                edges_before
-            );
+            assert_eq!(p.edges.iter().map(|e| e.id).collect::<Vec<_>>(), edges_before);
         }
         assert_eq!(h.next_undo(), Some("Resize panel"));
         // Draw, then four resizes.
@@ -2053,21 +1461,11 @@ mod tests {
             (f64::NAN, 30.0, "Panel width must be greater than zero"),
             (50.0, f64::INFINITY, "Panel width must be greater than zero"),
         ] {
-            assert_eq!(
-                h.set_panel_size(id, w, d).unwrap_err().to_string(),
-                message,
-                "{w} × {d}"
-            );
+            assert_eq!(h.set_panel_size(id, w, d).unwrap_err().to_string(), message, "{w} × {d}");
         }
         assert_eq!(size(&h, id), [50.0, 30.0]);
-        assert!(matches!(
-            h.add_panel([5.0, 5.0], [5.0, 9.0]),
-            Err(SessionError::TooSmall("width"))
-        ));
-        assert!(matches!(
-            h.set_panel_size(PanelId(999), 1.0, 1.0),
-            Err(SessionError::NoSuchPanel)
-        ));
+        assert!(matches!(h.add_panel([5.0, 5.0], [5.0, 9.0]), Err(SessionError::TooSmall("width"))));
+        assert!(matches!(h.set_panel_size(PanelId(999), 1.0, 1.0), Err(SessionError::NoSuchPanel)));
         assert_eq!(h.undo_labels().count(), 1);
     }
 
@@ -2085,10 +1483,7 @@ mod tests {
         }
         h.end_stroke();
         assert_eq!(size(&h, id), [260.0, 120.0]);
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw panel", "Push/pull"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Push/pull"]);
 
         h.move_panel_edge(id, left, [-40.0, 0.0], false).unwrap();
         h.move_panel_edge(id, top, [0.0, 100.0], false).unwrap();
@@ -2111,16 +1506,11 @@ mod tests {
         let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
         let edges = h.snapshot().scene.panels[0].edges.clone();
-        h.move_panel_edge(id, edges[1].id, [-500.0, 0.0], true)
-            .unwrap();
+        h.move_panel_edge(id, edges[1].id, [-500.0, 0.0], true).unwrap();
         assert_eq!(size(&h, id), [SMALLEST_DRAGGED, 120.0]);
-        h.move_panel_edge(id, edges[2].id, [0.0, -500.0], true)
-            .unwrap();
+        h.move_panel_edge(id, edges[2].id, [0.0, -500.0], true).unwrap();
         assert_eq!(size(&h, id), [SMALLEST_DRAGGED, SMALLEST_DRAGGED]);
-        assert!(matches!(
-            h.move_panel_edge(id, EntityId(999), [0.0, 0.0], true),
-            Err(SessionError::NoSuchEdge)
-        ));
+        assert!(matches!(h.move_panel_edge(id, EntityId(999), [0.0, 0.0], true), Err(SessionError::NoSuchEdge)));
     }
 
     #[test]
@@ -2145,18 +1535,14 @@ mod tests {
         assert_eq!(h.next_undo(), Some("Delete panel"));
         h.undo();
         assert_eq!(h.document(), &before);
-        assert!(matches!(
-            h.delete_panel(PanelId(999)),
-            Err(SessionError::NoSuchPanel)
-        ));
+        assert!(matches!(h.delete_panel(PanelId(999)), Err(SessionError::NoSuchPanel)));
     }
 
     #[test]
     fn a_design_built_by_dragging_saves_and_reopens() {
         let mut h = new_design();
         let id = h.add_panel([0.0, 0.0], [10.0, 10.0]).unwrap();
-        h.set_panel_rect(id, [0.0, 0.0], [203.2, 127.0], true)
-            .unwrap();
+        h.set_panel_rect(id, [0.0, 0.0], [203.2, 127.0], true).unwrap();
         h.end_stroke();
         let text = crate::file::to_json(h.document()).unwrap();
         assert_eq!(&crate::file::from_json(&text).unwrap(), h.document());
@@ -2166,35 +1552,18 @@ mod tests {
     fn a_panel_can_be_drawn_standing_upright_facing_either_way() {
         // Facing the front, 40 mm back: its width runs along X and its length runs up.
         let mut h = new_design();
-        let id = h
-            .add_panel_on(Plane::facing_front(40.0), [10.0, 0.0], [210.0, 80.0])
-            .unwrap();
+        let id = h.add_panel_on(Plane::facing_front(40.0), [10.0, 0.0], [210.0, 80.0]).unwrap();
         h.end_stroke();
         let p = h.snapshot().scene.panels[0].clone();
         assert_eq!((p.id, p.size, p.rectangular), (id, [200.0, 80.0], true));
-        assert_eq!(
-            (p.origin, p.x_axis, p.y_axis, p.normal),
-            (
-                [0.0, 40.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0],
-                [0.0, -1.0, 0.0]
-            )
-        );
-        assert_eq!(
-            p.outline,
-            [[10.0, 0.0], [210.0, 0.0], [210.0, 80.0], [10.0, 80.0]]
-        );
+        assert_eq!((p.origin, p.x_axis, p.y_axis, p.normal), ([0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]));
+        assert_eq!(p.outline, [[10.0, 0.0], [210.0, 0.0], [210.0, 80.0], [10.0, 80.0]]);
 
         // Facing the side, 25 mm along: its width runs along Y.
         let mut h = new_design();
-        h.add_panel_on(Plane::facing_side(25.0), [0.0, 0.0], [120.0, 60.0])
-            .unwrap();
+        h.add_panel_on(Plane::facing_side(25.0), [0.0, 0.0], [120.0, 60.0]).unwrap();
         let p = h.snapshot().scene.panels[0].clone();
-        assert_eq!(
-            (p.origin, p.x_axis, p.normal),
-            ([25.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
-        );
+        assert_eq!((p.origin, p.x_axis, p.normal), ([25.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
         assert_eq!(p.size, [120.0, 60.0]);
     }
 
@@ -2203,8 +1572,7 @@ mod tests {
         for plane in [Plane::facing_front(0.0), Plane::facing_side(-30.0)] {
             let mut h = new_design();
             let id = h.add_panel_on(plane, [0.0, 0.0], [5.0, 5.0]).unwrap();
-            h.set_panel_rect(id, [0.0, 0.0], [200.0, 80.0], true)
-                .unwrap();
+            h.set_panel_rect(id, [0.0, 0.0], [200.0, 80.0], true).unwrap();
             h.end_stroke();
             assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel"]);
 
@@ -2241,27 +1609,13 @@ mod tests {
         let mut h = new_design();
         let floor = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
-        let back = h
-            .add_panel_on(Plane::facing_front(120.0), [0.0, 0.0], [200.0, 80.0])
-            .unwrap();
+        let back = h.add_panel_on(Plane::facing_front(120.0), [0.0, 0.0], [200.0, 80.0]).unwrap();
         h.end_stroke();
-        let side = h
-            .add_panel_on(Plane::facing_side(0.0), [0.0, 0.0], [120.0, 80.0])
-            .unwrap();
+        let side = h.add_panel_on(Plane::facing_side(0.0), [0.0, 0.0], [120.0, 80.0]).unwrap();
         h.end_stroke();
         let s = h.snapshot();
-        assert_eq!(
-            s.scene.panels.iter().map(|p| p.id).collect::<Vec<_>>(),
-            [floor, back, side]
-        );
-        assert_eq!(
-            s.scene
-                .panels
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Panel 1", "Panel 2", "Panel 3"]
-        );
+        assert_eq!(s.scene.panels.iter().map(|p| p.id).collect::<Vec<_>>(), [floor, back, side]);
+        assert_eq!(s.scene.panels.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Panel 1", "Panel 2", "Panel 3"]);
         assert_eq!(s.flat.sheets[0].parts.len(), 3);
         // Deleting one leaves the others where they were.
         h.delete_panel(back).unwrap();
@@ -2275,30 +1629,14 @@ mod tests {
     #[test]
     fn a_plane_that_is_not_square_is_refused_and_nothing_is_added() {
         let mut h = new_design();
-        let skewed = Plane {
-            origin: [0.0; 3],
-            x_axis: [1.0, 0.0, 0.0],
-            y_axis: [0.6, 0.8, 0.0],
-        };
-        let long = Plane {
-            origin: [0.0; 3],
-            x_axis: [2.0, 0.0, 0.0],
-            y_axis: [0.0, 0.0, 1.0],
-        };
-        let unreal = Plane {
-            origin: [f64::NAN, 0.0, 0.0],
-            ..Plane::ground()
-        };
+        let skewed = Plane { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.6, 0.8, 0.0] };
+        let long = Plane { origin: [0.0; 3], x_axis: [2.0, 0.0, 0.0], y_axis: [0.0, 0.0, 1.0] };
+        let unreal = Plane { origin: [f64::NAN, 0.0, 0.0], ..Plane::ground() };
         for plane in [skewed, long, unreal] {
             let refusal = h.add_panel_on(plane, [0.0, 0.0], [50.0, 30.0]).unwrap_err();
-            assert_eq!(
-                refusal.to_string(),
-                "A panel must lie on a flat plane with square axes"
-            );
+            assert_eq!(refusal.to_string(), "A panel must lie on a flat plane with square axes");
         }
-        assert!(
-            h.document().panels.is_empty() && h.document().sketches.is_empty() && !h.can_undo()
-        );
+        assert!(h.document().panels.is_empty() && h.document().sketches.is_empty() && !h.can_undo());
     }
 
     #[test]
@@ -2310,84 +1648,30 @@ mod tests {
         assert_eq!(s.scene.panels[0].normal, [0.0, -1.0, 0.0]);
         assert_eq!(s.scene.panels[0].origin, [0.0, 30.0, 0.0]);
         h.request(Request::EndStroke).unwrap();
-        let s = h
-            .request(
-                serde_json::from_str(r#"{"command":"add_panel","args":{"a":[0,0],"b":[20,10]}}"#)
-                    .unwrap(),
-            )
-            .unwrap();
+        let s = h.request(serde_json::from_str(r#"{"command":"add_panel","args":{"a":[0,0],"b":[20,10]}}"#).unwrap()).unwrap();
         assert_eq!(s.scene.panels[1].normal, [0.0, 0.0, 1.0]);
     }
 
     fn tray(floor: FloorFit) -> BoxShape {
-        BoxShape {
-            a: [0.0, 0.0],
-            b: [200.0, 120.0],
-            height: 80.0,
-            floor,
-            raised: 0.0,
-        }
+        BoxShape { a: [0.0, 0.0], b: [200.0, 120.0], height: 80.0, floor, raised: 0.0 }
     }
 
     #[test]
     fn a_box_is_five_named_panels_drawn_in_one_undo_step() {
         let mut h = new_design();
-        let ids = h
-            .add_box(BoxShape {
-                height: 20.0,
-                ..tray(FloorFit::Under)
-            })
-            .unwrap();
+        let ids = h.add_box(BoxShape { height: 20.0, ..tray(FloorFit::Under) }).unwrap();
         for height in [35.0, 60.0, 80.0] {
-            h.set_box(
-                ids,
-                BoxShape {
-                    height,
-                    ..tray(FloorFit::Under)
-                },
-                true,
-            )
-            .unwrap();
+            h.set_box(ids, BoxShape { height, ..tray(FloorFit::Under) }, true).unwrap();
         }
         h.end_stroke();
         let s = h.snapshot();
         let names: Vec<&str> = s.scene.panels.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "Floor",
-                "Front wall",
-                "Back wall",
-                "Left wall",
-                "Right wall"
-            ]
-        );
+        assert_eq!(names, ["Floor", "Front wall", "Back wall", "Left wall", "Right wall"]);
         assert_eq!(s.scene.panels.iter().map(|p| p.id).collect::<Vec<_>>(), ids);
         let sizes: Vec<[f64; 2]> = s.scene.panels.iter().map(|p| p.size).collect();
-        assert_eq!(
-            sizes,
-            [
-                [200.0, 120.0],
-                [200.0, 77.0],
-                [200.0, 77.0],
-                [114.0, 77.0],
-                [114.0, 77.0]
-            ]
-        );
-        assert!(
-            s.scene
-                .panels
-                .iter()
-                .all(|p| p.rectangular && p.problem.is_none())
-        );
-        assert_eq!(
-            s.flat
-                .sheets
-                .iter()
-                .map(|sheet| sheet.parts.len())
-                .sum::<usize>(),
-            5
-        );
+        assert_eq!(sizes, [[200.0, 120.0], [200.0, 77.0], [200.0, 77.0], [114.0, 77.0], [114.0, 77.0]]);
+        assert!(s.scene.panels.iter().all(|p| p.rectangular && p.problem.is_none()));
+        assert_eq!(s.flat.sheets.iter().map(|sheet| sheet.parts.len()).sum::<usize>(), 5);
         assert!(s.flat.warnings.is_empty());
         assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box"]);
         h.undo();
@@ -2405,25 +1689,13 @@ mod tests {
         let panels = h.snapshot().scene.panels;
         // Each wall's lower face and the way it thickens, in space.
         let front = &panels[1];
-        assert_eq!(
-            (front.origin, front.normal),
-            ([0.0, 3.0, 0.0], [0.0, -1.0, 0.0])
-        );
+        assert_eq!((front.origin, front.normal), ([0.0, 3.0, 0.0], [0.0, -1.0, 0.0]));
         let back = &panels[2];
-        assert_eq!(
-            (back.origin, back.normal),
-            ([0.0, 120.0, 0.0], [0.0, -1.0, 0.0])
-        );
+        assert_eq!((back.origin, back.normal), ([0.0, 120.0, 0.0], [0.0, -1.0, 0.0]));
         let left = &panels[3];
-        assert_eq!(
-            (left.origin, left.normal),
-            ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
-        );
+        assert_eq!((left.origin, left.normal), ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
         let right = &panels[4];
-        assert_eq!(
-            (right.origin, right.normal),
-            ([197.0, 0.0, 0.0], [1.0, 0.0, 0.0])
-        );
+        assert_eq!((right.origin, right.normal), ([197.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
     }
 
     #[test]
@@ -2432,29 +1704,17 @@ mod tests {
         let ids = h.add_box(tray(FloorFit::Under)).unwrap();
         h.end_stroke();
         let before = h.snapshot().scene;
-        let moved = BoxShape {
-            a: [10.0, 5.0],
-            b: [310.0, 155.0],
-            height: 40.0,
-            floor: FloorFit::Inside,
-            raised: 6.0,
-        };
+        let moved = BoxShape { a: [10.0, 5.0], b: [310.0, 155.0], height: 40.0, floor: FloorFit::Inside, raised: 6.0 };
         h.set_box(ids, moved, false).unwrap();
         let after = h.snapshot().scene;
         for (old, new) in before.panels.iter().zip(&after.panels) {
             assert_eq!(old.id, new.id);
-            assert_eq!(
-                old.edges.iter().map(|e| e.id).collect::<Vec<_>>(),
-                new.edges.iter().map(|e| e.id).collect::<Vec<_>>()
-            );
+            assert_eq!(old.edges.iter().map(|e| e.id).collect::<Vec<_>>(), new.edges.iter().map(|e| e.id).collect::<Vec<_>>());
         }
         assert_eq!(after.panels[0].size, [294.0, 144.0]);
         assert_eq!(after.panels[0].origin, [0.0, 0.0, 6.0]);
         assert_eq!(after.panels[1].size, [300.0, 40.0]);
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw box", "Resize box"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Resize box"]);
         // The same shape again is not an edit.
         h.set_box(ids, moved, false).unwrap();
         assert_eq!(h.undo_labels().count(), 2);
@@ -2480,48 +1740,18 @@ mod tests {
         let mut h = new_design();
         h.add_box(tray(FloorFit::Under)).unwrap();
         h.end_stroke();
-        let ids = h
-            .add_box(BoxShape {
-                a: [300.0, 0.0],
-                b: [400.0, 80.0],
-                ..tray(FloorFit::Inside)
-            })
-            .unwrap();
+        let ids = h.add_box(BoxShape { a: [300.0, 0.0], b: [400.0, 80.0], ..tray(FloorFit::Inside) }).unwrap();
         h.end_stroke();
         assert_eq!(h.document().panel(ids[0]).unwrap().name, "Floor 2");
         assert_eq!(h.document().panel(ids[4]).unwrap().name, "Right wall 2");
 
         let before = h.document().clone();
-        let small = BoxShape {
-            a: [0.0, 0.0],
-            b: [5.0, 50.0],
-            ..tray(FloorFit::Under)
-        };
-        assert_eq!(
-            h.add_box(small).unwrap_err().to_string(),
-            "Box width must be more than twice the material thickness"
-        );
-        assert_eq!(
-            h.set_box(
-                ids,
-                BoxShape {
-                    height: 2.0,
-                    ..tray(FloorFit::Under)
-                },
-                true
-            )
-            .unwrap_err()
-            .to_string(),
-            "Box height must be more than the material thickness"
-        );
+        let small = BoxShape { a: [0.0, 0.0], b: [5.0, 50.0], ..tray(FloorFit::Under) };
+        assert_eq!(h.add_box(small).unwrap_err().to_string(), "Box width must be more than twice the material thickness");
+        assert_eq!(h.set_box(ids, BoxShape { height: 2.0, ..tray(FloorFit::Under) }, true).unwrap_err().to_string(), "Box height must be more than the material thickness");
         let mut gone = ids;
         gone[2] = PanelId(9999);
-        assert_eq!(
-            h.set_box(gone, tray(FloorFit::Under), true)
-                .unwrap_err()
-                .to_string(),
-            "That box no longer exists"
-        );
+        assert_eq!(h.set_box(gone, tray(FloorFit::Under), true).unwrap_err().to_string(), "That box no longer exists");
         assert_eq!(h.document().panels, before.panels);
         assert_eq!(h.document().sketches, before.sketches);
     }
@@ -2529,20 +1759,10 @@ mod tests {
     #[test]
     fn box_requests_arrive_as_json() {
         let mut h = new_design();
-        let s = h
-            .request(
-                serde_json::from_str(
-                    r#"{"command":"add_box","args":{"a":[0,0],"b":[200,120],"height":50}}"#,
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        let s = h.request(serde_json::from_str(r#"{"command":"add_box","args":{"a":[0,0],"b":[200,120],"height":50}}"#).unwrap()).unwrap();
         let ids: Vec<String> = s.scene.panels.iter().map(|p| p.id.to_string()).collect();
         assert_eq!(s.scene.panels[0].size, [200.0, 120.0]);
-        let set = format!(
-            r#"{{"command":"set_box","args":{{"panels":[{}],"a":[0,0],"b":[200,120],"height":80,"floor":"inside","raised":6,"in_drag":true}}}}"#,
-            ids.join(",")
-        );
+        let set = format!(r#"{{"command":"set_box","args":{{"panels":[{}],"a":[0,0],"b":[200,120],"height":80,"floor":"inside","raised":6,"in_drag":true}}}}"#, ids.join(","));
         let s = h.request(serde_json::from_str(&set).unwrap()).unwrap();
         assert_eq!(s.scene.panels[0].size, [194.0, 114.0]);
         assert_eq!(s.scene.panels[1].size, [200.0, 80.0]);
@@ -2554,9 +1774,7 @@ mod tests {
     #[test]
     fn a_panel_is_moved_by_dragging_or_by_a_typed_distance() {
         let mut h = new_design();
-        let id = h
-            .add_panel_on(Plane::facing_side(20.0), [0.0, 0.0], [120.0, 80.0])
-            .unwrap();
+        let id = h.add_panel_on(Plane::facing_side(20.0), [0.0, 0.0], [120.0, 80.0]).unwrap();
         h.end_stroke();
         let before = h.snapshot().scene.panels[0].clone();
         for by in [[5.0, 0.0, 0.0], [10.0, 4.0, 0.0], [25.0, 6.0, 0.0]] {
@@ -2566,37 +1784,19 @@ mod tests {
         let after = h.snapshot().scene.panels[0].clone();
         assert_eq!(after.origin, [60.0, 10.0, 0.0]);
         // Only where it is has changed.
-        assert_eq!(
-            (after.size, after.normal, after.outline.clone()),
-            (before.size, before.normal, before.outline.clone())
-        );
+        assert_eq!((after.size, after.normal, after.outline.clone()), (before.size, before.normal, before.outline.clone()));
         assert_eq!(after.edges, before.edges);
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw panel", "Move panel"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Move panel"]);
         // A typed distance is its own step, and can go up.
         h.move_panel(id, [0.0, 0.0, 12.5], false).unwrap();
         assert_eq!(h.snapshot().scene.panels[0].origin, [60.0, 10.0, 12.5]);
         h.move_panel(id, [0.0; 3], false).unwrap();
-        assert_eq!(
-            h.undo_labels().count(),
-            3,
-            "a move of nothing is not an edit"
-        );
+        assert_eq!(h.undo_labels().count(), 3, "a move of nothing is not an edit");
         h.undo();
         h.undo();
         assert_eq!(h.snapshot().scene.panels[0], before);
-        assert_eq!(
-            h.move_panel(id, [f64::NAN, 0.0, 0.0], false)
-                .unwrap_err()
-                .to_string(),
-            "Move distance must be a number"
-        );
-        assert!(matches!(
-            h.move_panel(PanelId(999), [1.0, 0.0, 0.0], false),
-            Err(SessionError::NoSuchPanel)
-        ));
+        assert_eq!(h.move_panel(id, [f64::NAN, 0.0, 0.0], false).unwrap_err().to_string(), "Move distance must be a number");
+        assert!(matches!(h.move_panel(PanelId(999), [1.0, 0.0, 0.0], false), Err(SessionError::NoSuchPanel)));
     }
 
     #[test]
@@ -2604,9 +1804,7 @@ mod tests {
         let mut h = new_design();
         h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
-        let wall = h
-            .add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [200.0, 80.0])
-            .unwrap();
+        let wall = h.add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [200.0, 80.0]).unwrap();
         h.end_stroke();
         let jointed = h.snapshot().scene;
         assert_eq!(jointed.joints.len(), 1);
@@ -2614,10 +1812,7 @@ mod tests {
         let apart = h.snapshot().scene;
         assert!(apart.joints.is_empty());
         // Both are plain rectangles again.
-        assert_eq!(
-            (apart.panels[0].outline.len(), apart.panels[1].outline.len()),
-            (4, 4)
-        );
+        assert_eq!((apart.panels[0].outline.len(), apart.panels[1].outline.len()), (4, 4));
         h.move_panel(wall, [0.0, 50.0, 0.0], false).unwrap();
         assert_eq!(h.snapshot().scene, jointed);
     }
@@ -2625,41 +1820,23 @@ mod tests {
     #[test]
     fn a_copy_is_its_own_panel_and_copying_then_dragging_is_one_undo_step() {
         let mut h = new_design();
-        let first = h
-            .add_panel_on(Plane::facing_front(30.0), [0.0, 0.0], [100.0, 40.0])
-            .unwrap();
+        let first = h.add_panel_on(Plane::facing_front(30.0), [0.0, 0.0], [100.0, 40.0]).unwrap();
         h.end_stroke();
         let copy = h.copy_panel(first).unwrap();
         h.move_panel(copy, [0.0, 20.0, 0.0], true).unwrap();
         h.move_panel(copy, [0.0, 20.0, 0.0], true).unwrap();
         h.end_stroke();
         let s = h.snapshot();
-        assert_eq!(
-            s.scene
-                .panels
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Panel 1", "Panel 2"]
-        );
+        assert_eq!(s.scene.panels.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Panel 1", "Panel 2"]);
         assert_eq!(s.scene.panels[1].origin, [0.0, 70.0, 0.0]);
         assert_eq!(s.scene.panels[0].origin, [0.0, 30.0, 0.0]);
         assert_eq!(s.scene.panels[1].size, [100.0, 40.0]);
         // Nothing is shared: every id is new.
         let (a, b) = (&h.document().panels[0], &h.document().panels[1]);
         assert_ne!(a.sketch, b.sketch);
-        let ids = |i: usize| {
-            h.document().sketches[i]
-                .entities
-                .iter()
-                .map(|e| e.id)
-                .collect::<Vec<_>>()
-        };
+        let ids = |i: usize| h.document().sketches[i].entities.iter().map(|e| e.id).collect::<Vec<_>>();
         assert!(ids(0).iter().all(|id| !ids(1).contains(id)));
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw panel", "Copy panel"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Copy panel"]);
         // Resizing the copy leaves the original alone.
         h.set_panel_size(copy, 60.0, 40.0).unwrap();
         assert_eq!(h.snapshot().scene.panels[0].size, [100.0, 40.0]);
@@ -2686,26 +1863,15 @@ mod tests {
         let mut h = new_design();
         h.add_box(tray(FloorFit::Under)).unwrap();
         h.end_stroke();
-        let loose = h
-            .add_panel_on(Plane::facing_front(50.0), [300.0, 0.0], [400.0, 40.0])
-            .unwrap();
+        let loose = h.add_panel_on(Plane::facing_front(50.0), [300.0, 0.0], [400.0, 40.0]).unwrap();
         h.end_stroke();
         let ask = |h: &mut History, snap: &str| {
-            let json = format!(
-                r#"{{"command":"move_panel","args":{{"id":{loose},"by":[-98,0,0],{snap}"in_drag":false}}}}"#
-            );
+            let json = format!(r#"{{"command":"move_panel","args":{{"id":{loose},"by":[-98,0,0],{snap}"in_drag":false}}}}"#);
             h.request(serde_json::from_str(&json).unwrap()).unwrap()
         };
         let s = ask(&mut h, r#""snap":3,"#);
-        assert_eq!(
-            s.scene.panels[5].origin,
-            [-100.0, 50.0, 0.0],
-            "it was nudged the last 2 mm"
-        );
-        assert_eq!(
-            serde_json::to_value(&s.snaps).unwrap(),
-            serde_json::json!([{ "axis": 0, "alignment": "touching", "panel": s.scene.panels[0].id, "name": "Floor" }])
-        );
+        assert_eq!(s.scene.panels[5].origin, [-100.0, 50.0, 0.0], "it was nudged the last 2 mm");
+        assert_eq!(serde_json::to_value(&s.snaps).unwrap(), serde_json::json!([{ "axis": 0, "alignment": "touching", "panel": s.scene.panels[0].id, "name": "Floor" }]));
         // The next request says nothing of it.
         assert!(h.request(Request::Undo).unwrap().snaps.is_empty());
         let s = ask(&mut h, "");
@@ -2714,12 +1880,7 @@ mod tests {
     }
 
     fn named(h: &History, name: &str) -> crate::PanelView {
-        h.snapshot()
-            .scene
-            .panels
-            .into_iter()
-            .find(|p| p.name == name)
-            .unwrap_or_else(|| panic!("no panel {name}"))
+        h.snapshot().scene.panels.into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no panel {name}"))
     }
 
     #[test]
@@ -2731,28 +1892,16 @@ mod tests {
         let mut raised = new_design();
         let floor = raised.add_floor([0.0, 0.0], [200.0, 120.0]).unwrap();
         raised.end_stroke();
-        let edges: Vec<EntityId> = raised.snapshot().scene.panels[0]
-            .edges
-            .iter()
-            .map(|e| e.id)
-            .collect();
+        let edges: Vec<EntityId> = raised.snapshot().scene.panels[0].edges.iter().map(|e| e.id).collect();
         let walls = raised.add_walls(floor, &edges, 40.0).unwrap();
         raised.set_walls_height(&walls, 60.0, true).unwrap();
         raised.set_walls_height(&walls, 80.0, true).unwrap();
         raised.end_stroke();
-        assert_eq!(
-            raised.undo_labels().collect::<Vec<_>>(),
-            ["Draw panel", "Raise walls"]
-        );
+        assert_eq!(raised.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Raise walls"]);
 
         // The same five panels, in the same places, with the same joints.
         let (a, b) = (drawn.snapshot().scene, raised.snapshot().scene);
-        let place = |s: &Scene| -> Vec<_> {
-            s.panels
-                .iter()
-                .map(|p| (p.name.clone(), p.origin, p.normal, p.outline.clone()))
-                .collect()
-        };
+        let place = |s: &Scene| -> Vec<_> { s.panels.iter().map(|p| (p.name.clone(), p.origin, p.normal, p.outline.clone())).collect() };
         let mut places = (place(&a), place(&b));
         places.0.sort_by(|x, y| x.0.cmp(&y.0));
         places.1.sort_by(|x, y| x.0.cmp(&y.0));
@@ -2762,25 +1911,12 @@ mod tests {
         assert_eq!(drawn.document().attachments.len(), 4);
         // Each wall says which floor edge it stands on; the floor stands on nothing.
         assert!(b.panels[0].stands_on.is_none());
-        let stood_on: Vec<EntityId> = b.panels[1..]
-            .iter()
-            .map(|p| p.stands_on.unwrap().edge)
-            .collect();
+        let stood_on: Vec<EntityId> = b.panels[1..].iter().map(|p| p.stands_on.unwrap().edge).collect();
         assert_eq!(stood_on, edges);
-        assert!(
-            b.panels[1..]
-                .iter()
-                .all(|p| p.stands_on.unwrap().panel == floor)
-        );
+        assert!(b.panels[1..].iter().all(|p| p.stands_on.unwrap().panel == floor));
 
         raised.undo();
-        assert_eq!(
-            (
-                raised.document().panels.len(),
-                raised.document().attachments.len()
-            ),
-            (1, 0)
-        );
+        assert_eq!((raised.document().panels.len(), raised.document().attachments.len()), (1, 0));
         raised.redo();
         assert_eq!(raised.snapshot().scene, b);
     }
@@ -2790,11 +1926,7 @@ mod tests {
         let mut h = new_design();
         let floor = h.add_floor([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
-        let edges: Vec<EntityId> = h.snapshot().scene.panels[0]
-            .edges
-            .iter()
-            .map(|e| e.id)
-            .collect();
+        let edges: Vec<EntityId> = h.snapshot().scene.panels[0].edges.iter().map(|e| e.id).collect();
         // Edges run front, right, back, left.
         let (front, right, back, left) = (edges[0], edges[1], edges[2], edges[3]);
 
@@ -2808,17 +1940,12 @@ mod tests {
         assert_eq!(named(&h, "Left wall").size, [117.0, 47.0]);
         assert_eq!(named(&h, "Back wall").size, [200.0, 47.0]);
         // Asking for all four raises only the two that are missing.
-        let more = h
-            .add_walls(floor, &[front, right, back, left], 50.0)
-            .unwrap();
+        let more = h.add_walls(floor, &[front, right, back, left], 50.0).unwrap();
         h.end_stroke();
         assert_eq!(more.len(), 2);
         assert_eq!(named(&h, "Left wall").size, [114.0, 47.0]);
         assert_eq!(h.snapshot().scene.joints.len(), 8);
-        assert_eq!(
-            h.add_walls(floor, &edges, 50.0).unwrap_err().to_string(),
-            "That floor already has a wall on every edge chosen"
-        );
+        assert_eq!(h.add_walls(floor, &edges, 50.0).unwrap_err().to_string(), "That floor already has a wall on every edge chosen");
         // Deleting the front wall lets the side walls run forward again.
         let front_wall = named(&h, "Front wall").id;
         h.delete_panel(front_wall).unwrap();
@@ -2833,32 +1960,16 @@ mod tests {
     #[test]
     fn walls_are_refused_where_they_cannot_stand() {
         let mut h = new_design();
-        let upright = h
-            .add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [100.0, 50.0])
-            .unwrap();
+        let upright = h.add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [100.0, 50.0]).unwrap();
         h.end_stroke();
         let edge = h.snapshot().scene.panels[0].edges[0].id;
-        assert_eq!(
-            h.add_walls(upright, &[edge], 50.0).unwrap_err().to_string(),
-            "Walls can only be raised on a rectangular panel lying flat"
-        );
+        assert_eq!(h.add_walls(upright, &[edge], 50.0).unwrap_err().to_string(), "Walls can only be raised on a rectangular panel lying flat");
         let floor = h.add_floor([0.0, 100.0], [200.0, 220.0]).unwrap();
         h.end_stroke();
         let own = h.snapshot().scene.panels[1].edges[0].id;
-        assert_eq!(
-            h.add_walls(floor, &[edge], 50.0).unwrap_err().to_string(),
-            "That edge no longer exists"
-        );
-        assert_eq!(
-            h.add_walls(floor, &[own], 3.0).unwrap_err().to_string(),
-            "Box height must be more than the material thickness"
-        );
-        assert_eq!(
-            h.add_walls(floor, &[own], f64::NAN)
-                .unwrap_err()
-                .to_string(),
-            "Box height must be more than the material thickness"
-        );
+        assert_eq!(h.add_walls(floor, &[edge], 50.0).unwrap_err().to_string(), "That edge no longer exists");
+        assert_eq!(h.add_walls(floor, &[own], 3.0).unwrap_err().to_string(), "Box height must be more than the material thickness");
+        assert_eq!(h.add_walls(floor, &[own], f64::NAN).unwrap_err().to_string(), "Box height must be more than the material thickness");
         assert_eq!(h.document().panels.len(), 2);
         assert_eq!(named(&h, "Floor").name, "Floor");
         let second = h.add_floor([300.0, 0.0], [400.0, 50.0]).unwrap();
@@ -2876,30 +1987,13 @@ mod tests {
     /// Every panel of a box lines up as the Box tool would have drawn it at this size.
     fn assert_is_box(h: &History, a: [f64; 2], b: [f64; 2], height: f64) {
         let thickness = h.document().materials[0].thickness;
-        let parts = crate::boxes::parts(
-            &BoxShape {
-                a,
-                b,
-                height,
-                floor: FloorFit::Under,
-                raised: 0.0,
-            },
-            thickness,
-        )
-        .unwrap();
+        let parts = crate::boxes::parts(&BoxShape { a, b, height, floor: FloorFit::Under, raised: 0.0 }, thickness).unwrap();
         for (panel, part) in h.document().panels.iter().zip(&parts) {
             let sketch = h.document().sketch(panel.sketch).unwrap();
             let rect = rect_of(sketch).unwrap();
             // The floor may have been moved by its plane rather than redrawn.
-            let (dx, dy) = if panel.name == "Floor" {
-                (sketch.plane.origin[0], sketch.plane.origin[1])
-            } else {
-                (0.0, 0.0)
-            };
-            let placed = Rect {
-                min: [rect.min[0] + dx, rect.min[1] + dy],
-                max: [rect.max[0] + dx, rect.max[1] + dy],
-            };
+            let (dx, dy) = if panel.name == "Floor" { (sketch.plane.origin[0], sketch.plane.origin[1]) } else { (0.0, 0.0) };
+            let placed = Rect { min: [rect.min[0] + dx, rect.min[1] + dy], max: [rect.max[0] + dx, rect.max[1] + dy] };
             assert_eq!(placed, part.rect, "{}", panel.name);
             if panel.name != "Floor" {
                 assert_eq!(sketch.plane, part.plane, "{}", panel.name);
@@ -2940,10 +2034,7 @@ mod tests {
         }
         h.end_stroke();
         assert_is_box(&h, [55.0, 25.0], [255.0, 145.0], 80.0);
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw box", "Move panel"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Move panel"]);
         // Lifted, the walls rise with it.
         h.move_panel(ids[0], [0.0, 0.0, 30.0], false).unwrap();
         assert_eq!(named(&h, "Front wall").outline[0][1], 33.0);
@@ -2961,27 +2052,20 @@ mod tests {
         h.move_panel(right, [30.0, 55.0, 12.0], false).unwrap();
         assert_is_box(&h, [0.0, 0.0], [230.0, 120.0], 80.0);
         h.move_panel(right, [0.0, 55.0, 12.0], false).unwrap();
-        assert_eq!(
-            h.undo_labels().count(),
-            2,
-            "a move that goes nowhere is not an edit"
-        );
+        assert_eq!(h.undo_labels().count(), 2, "a move that goes nowhere is not an edit");
         // Moving the front wall back makes the box shorter, front to back.
         h.move_panel(front, [0.0, 20.0, 0.0], false).unwrap();
         assert_is_box(&h, [0.0, 20.0], [230.0, 120.0], 80.0);
 
         // Pulling the front wall's right end takes the right wall and the floor with it.
         let edges = named(&h, "Front wall").edges;
-        h.move_panel_edge(front, edges[1].id, [250.0, 0.0], false)
-            .unwrap();
+        h.move_panel_edge(front, edges[1].id, [250.0, 0.0], false).unwrap();
         assert_is_box(&h, [0.0, 20.0], [250.0, 120.0], 80.0);
         // Its top edge only makes that wall taller; its foot stays on the floor.
-        h.move_panel_edge(front, edges[2].id, [0.0, 100.0], false)
-            .unwrap();
+        h.move_panel_edge(front, edges[2].id, [0.0, 100.0], false).unwrap();
         assert_eq!(named(&h, "Front wall").size, [250.0, 97.0]);
         assert_eq!(named(&h, "Back wall").size, [250.0, 77.0]);
-        h.move_panel_edge(front, edges[0].id, [0.0, -20.0], false)
-            .unwrap();
+        h.move_panel_edge(front, edges[0].id, [0.0, -20.0], false).unwrap();
         assert_eq!(named(&h, "Front wall").outline[0][1], 3.0);
         // A typed size works the same way: width through the floor, length as its own height.
         h.set_panel_size(ids[3], 150.0, 50.0).unwrap();
@@ -3011,12 +2095,7 @@ mod tests {
         assert_is_box(&h, [0.0, 0.0], [200.0, 120.0], 80.0);
         // A floor too small for its walls is refused, and nothing changes.
         let before = h.document().clone();
-        assert_eq!(
-            h.set_material_numbers(material, 70.0, 0.15)
-                .unwrap_err()
-                .to_string(),
-            "The floor would be too small for its walls"
-        );
+        assert_eq!(h.set_material_numbers(material, 70.0, 0.15).unwrap_err().to_string(), "The floor would be too small for its walls");
         assert_eq!(h.document(), &before);
     }
 
@@ -3046,35 +2125,14 @@ mod tests {
     #[test]
     fn floor_and_wall_requests_arrive_as_json() {
         let mut h = new_design();
-        let s = h
-            .request(
-                serde_json::from_str(r#"{"command":"add_floor","args":{"a":[0,0],"b":[200,120]}}"#)
-                    .unwrap(),
-            )
-            .unwrap();
+        let s = h.request(serde_json::from_str(r#"{"command":"add_floor","args":{"a":[0,0],"b":[200,120]}}"#).unwrap()).unwrap();
         h.request(Request::EndStroke).unwrap();
-        let (floor, edges) = (
-            s.scene.panels[0].id,
-            s.scene.panels[0]
-                .edges
-                .iter()
-                .map(|e| e.id.to_string())
-                .collect::<Vec<_>>(),
-        );
-        let raise = format!(
-            r#"{{"command":"add_walls","args":{{"floor":{floor},"edges":[{}],"height":40}}}}"#,
-            edges.join(",")
-        );
+        let (floor, edges) = (s.scene.panels[0].id, s.scene.panels[0].edges.iter().map(|e| e.id.to_string()).collect::<Vec<_>>());
+        let raise = format!(r#"{{"command":"add_walls","args":{{"floor":{floor},"edges":[{}],"height":40}}}}"#, edges.join(","));
         let s = h.request(serde_json::from_str(&raise).unwrap()).unwrap();
         assert_eq!(s.scene.panels.len(), 5);
-        let walls: Vec<String> = s.scene.panels[1..]
-            .iter()
-            .map(|p| p.id.to_string())
-            .collect();
-        let taller = format!(
-            r#"{{"command":"set_walls_height","args":{{"panels":[{}],"height":80,"in_drag":true}}}}"#,
-            walls.join(",")
-        );
+        let walls: Vec<String> = s.scene.panels[1..].iter().map(|p| p.id.to_string()).collect();
+        let taller = format!(r#"{{"command":"set_walls_height","args":{{"panels":[{}],"height":80,"in_drag":true}}}}"#, walls.join(","));
         let s = h.request(serde_json::from_str(&taller).unwrap()).unwrap();
         assert_eq!(s.scene.panels[1].size[1], 77.0);
         assert_eq!(s.undo.as_deref(), Some("Raise walls"));
@@ -3097,38 +2155,18 @@ mod tests {
         assert_eq!(view.id, divider);
         // It runs between the side walls' inner faces, stands on the floor and is as high as the walls.
         assert_eq!(view.size, [194.0, 77.0]);
-        assert_eq!(
-            (view.origin, view.normal),
-            ([0.0, 41.5, 0.0], [0.0, -1.0, 0.0])
-        );
-        assert_eq!(
-            view.outline
-                .iter()
-                .map(|p| p[1])
-                .fold(f64::INFINITY, f64::min),
-            0.0,
-            "its tabs reach the floor's underside"
-        );
+        assert_eq!((view.origin, view.normal), ([0.0, 41.5, 0.0], [0.0, -1.0, 0.0]));
+        assert_eq!(view.outline.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), 0.0, "its tabs reach the floor's underside");
         let place = view.divides.unwrap();
-        assert_eq!(
-            (place.between, place.across, place.keeps_share),
-            ([ids[3], ids[4]], 1, false)
-        );
+        assert_eq!((place.between, place.across, place.keeps_share), ([ids[3], ids[4]], 1, false));
         // Its middle is where the wall was pressed: 40 mm back, so its face is 35.5 mm into a 114 mm space.
         assert_eq!((place.distance, place.room), (35.5, 114.0));
         // It is jointed into the floor and both walls with tabs and slots.
         let scene = h.snapshot().scene;
-        let its: Vec<_> = scene
-            .joints
-            .iter()
-            .filter(|j| j.panels[0] == divider)
-            .collect();
+        let its: Vec<_> = scene.joints.iter().filter(|j| j.panels[0] == divider).collect();
         assert_eq!(its.len(), 3);
         assert!(its.iter().all(|j| j.kind == crate::joints::Made::TabSlot));
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw box", "Add divider"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Add divider"]);
         assert!(h.snapshot().flat.warnings.is_empty());
 
         // Pressing the front wall instead gives one running front to back.
@@ -3139,10 +2177,7 @@ mod tests {
         assert_eq!((view.size, view.normal), ([114.0, 77.0], [1.0, 0.0, 0.0]));
         assert_eq!(view.origin[0], 78.5);
         // The space runs between the side walls' inner faces, not the box's outside.
-        assert_eq!(
-            (view.divides.unwrap().distance, view.divides.unwrap().room),
-            (75.5, 194.0)
-        );
+        assert_eq!((view.divides.unwrap().distance, view.divides.unwrap().room), (75.5, 194.0));
     }
 
     #[test]
@@ -3155,16 +2190,10 @@ mod tests {
         assert!(named(&h, "Divider").divides.unwrap().keeps_share);
         // A third of the way back: 3 + 114 / 3 = 41.
         let snaps = h.set_divider_at(divider, 40.0, Some(2.0), true).unwrap();
-        assert_eq!(
-            (snaps[0].alignment, snaps[0].name.as_str()),
-            (Alignment::Even, "1/3")
-        );
+        assert_eq!((snaps[0].alignment, snaps[0].name.as_str()), (Alignment::Even, "1/3"));
         assert_eq!(named(&h, "Divider").origin[1], 42.5);
         h.end_stroke();
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Draw box", "Add divider", "Move divider"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw box", "Add divider", "Move divider"]);
 
         // The box grows from 120 to 180 long: the divider is still a third of the way back.
         h.set_panel_size(ids[0], 200.0, 180.0).unwrap();
@@ -3174,15 +2203,7 @@ mod tests {
         // And wider: it gets longer to keep reaching both walls.
         h.set_panel_size(ids[0], 260.0, 180.0).unwrap();
         assert_eq!(named(&h, "Divider").size, [254.0, 77.0]);
-        assert_eq!(
-            h.snapshot()
-                .scene
-                .joints
-                .iter()
-                .filter(|j| j.panels[0] == divider)
-                .count(),
-            3
-        );
+        assert_eq!(h.snapshot().scene.joints.iter().filter(|j| j.panels[0] == divider).count(), 3);
 
         // Out of reach of any share, it keeps its distance instead.
         let snaps = h.set_divider_at(divider, 50.0, Some(2.0), false).unwrap();
@@ -3200,23 +2221,16 @@ mod tests {
         h.move_panel(divider, [50.0, 20.0, 9.0], false).unwrap();
         assert_eq!(named(&h, "Divider").origin, [0.0, 61.5, 0.0]);
         h.move_panel(divider, [50.0, 0.0, 9.0], false).unwrap();
-        assert_eq!(
-            h.undo_labels().count(),
-            3,
-            "a move across or up goes nowhere"
-        );
+        assert_eq!(h.undo_labels().count(), 3, "a move across or up goes nowhere");
         h.move_panel(divider, [0.0, 500.0, 0.0], false).unwrap();
         assert_eq!(named(&h, "Divider").divides.unwrap().distance, 111.0);
         h.undo();
         // Its top edge sets its height; its ends and foot do not move.
         let edges = named(&h, "Divider").edges;
-        h.move_panel_edge(divider, edges[2].id, [0.0, 43.0], false)
-            .unwrap();
+        h.move_panel_edge(divider, edges[2].id, [0.0, 43.0], false).unwrap();
         assert_eq!(named(&h, "Divider").size, [194.0, 40.0]);
-        h.move_panel_edge(divider, edges[1].id, [150.0, 0.0], false)
-            .unwrap();
-        h.move_panel_edge(divider, edges[0].id, [0.0, 20.0], false)
-            .unwrap();
+        h.move_panel_edge(divider, edges[1].id, [150.0, 0.0], false).unwrap();
+        h.move_panel_edge(divider, edges[0].id, [0.0, 20.0], false).unwrap();
         assert_eq!(named(&h, "Divider").size, [194.0, 40.0]);
         h.set_panel_size(divider, 50.0, 55.0).unwrap();
         assert_eq!(named(&h, "Divider").size, [194.0, 55.0]);
@@ -3227,18 +2241,8 @@ mod tests {
         h.set_divider_place(divider, 55.5, true).unwrap();
         let place = named(&h, "Divider").divides.unwrap();
         assert_eq!((place.distance, place.keeps_share), (55.5, true));
-        assert_eq!(
-            h.set_divider_place(divider, 112.0, false)
-                .unwrap_err()
-                .to_string(),
-            "That would put the divider outside the space it divides"
-        );
-        assert_eq!(
-            h.set_divider_place(divider, -1.0, false)
-                .unwrap_err()
-                .to_string(),
-            "That would put the divider outside the space it divides"
-        );
+        assert_eq!(h.set_divider_place(divider, 112.0, false).unwrap_err().to_string(), "That would put the divider outside the space it divides");
+        assert_eq!(h.set_divider_place(divider, -1.0, false).unwrap_err().to_string(), "That would put the divider outside the space it divides");
     }
 
     #[test]
@@ -3266,14 +2270,7 @@ mod tests {
 
         // Deleting the second divider frees the short one; it stays where it was.
         h.delete_panel(copy).unwrap();
-        assert_eq!(
-            h.document()
-                .spans
-                .iter()
-                .map(|s| s.panel)
-                .collect::<Vec<_>>(),
-            [divider]
-        );
+        assert_eq!(h.document().spans.iter().map(|s| s.panel).collect::<Vec<_>>(), [divider]);
         assert!(named(&h, "Divider 3").divides.is_none());
         assert_eq!(named(&h, "Divider 3").size, [35.0, 77.0]);
         h.undo();
@@ -3290,75 +2287,40 @@ mod tests {
     #[test]
     fn a_divider_needs_an_upright_panel_with_another_facing_it() {
         let (mut h, ids) = held_box();
-        assert_eq!(
-            h.add_divider(ids[0], [50.0, 50.0, 3.0])
-                .unwrap_err()
-                .to_string(),
-            "Press an upright panel to stand a divider against it"
-        );
+        assert_eq!(h.add_divider(ids[0], [50.0, 50.0, 3.0]).unwrap_err().to_string(), "Press an upright panel to stand a divider against it");
         // A lone upright panel has nothing facing it.
-        let lone = h
-            .add_panel_on(Plane::facing_front(300.0), [300.0, 0.0], [400.0, 50.0])
-            .unwrap();
+        let lone = h.add_panel_on(Plane::facing_front(300.0), [300.0, 0.0], [400.0, 50.0]).unwrap();
         h.end_stroke();
-        assert_eq!(
-            h.add_divider(lone, [350.0, 300.0, 20.0])
-                .unwrap_err()
-                .to_string(),
-            "There is no panel facing that one for a divider to reach"
-        );
+        assert_eq!(h.add_divider(lone, [350.0, 300.0, 20.0]).unwrap_err().to_string(), "There is no panel facing that one for a divider to reach");
         // Pressed from outside the box, the divider still goes inside it.
         let before = h.document().panels.len();
         h.add_divider(ids[1], [100.0, 0.0, 30.0]).unwrap();
         h.end_stroke();
         assert_eq!(h.document().panels.len(), before + 1);
-        assert_eq!(
-            named(&h, "Divider").divides.unwrap().between,
-            [ids[1], ids[2]]
-        );
+        assert_eq!(named(&h, "Divider").divides.unwrap().between, [ids[1], ids[2]]);
         // A thicker material moves every divider with the walls.
         let material = h.document().materials[0].id;
         h.set_material_numbers(material, 6.0, 0.15).unwrap();
         assert_eq!(named(&h, "Divider").size, [108.0, 77.0]);
-        assert_eq!(
-            h.set_divider_at(lone, 10.0, None, false)
-                .unwrap_err()
-                .to_string(),
-            "That panel is not a divider held between two others"
-        );
+        assert_eq!(h.set_divider_at(lone, 10.0, None, false).unwrap_err().to_string(), "That panel is not a divider held between two others");
     }
 
     #[test]
     fn divider_requests_arrive_as_json() {
         let (mut h, ids) = held_box();
-        let add = format!(
-            r#"{{"command":"add_divider","args":{{"from":{},"point":[3,40,30]}}}}"#,
-            ids[3]
-        );
+        let add = format!(r#"{{"command":"add_divider","args":{{"from":{},"point":[3,40,30]}}}}"#, ids[3]);
         let s = h.request(serde_json::from_str(&add).unwrap()).unwrap();
         let divider = s.scene.panels[5].id;
-        let slide = format!(
-            r#"{{"command":"set_divider_at","args":{{"id":{divider},"at":59,"snap":3,"in_drag":true}}}}"#
-        );
+        let slide = format!(r#"{{"command":"set_divider_at","args":{{"id":{divider},"at":59,"snap":3,"in_drag":true}}}}"#);
         let s = h.request(serde_json::from_str(&slide).unwrap()).unwrap();
-        assert_eq!(
-            serde_json::to_value(&s.snaps).unwrap()[0]["alignment"],
-            "centered"
-        );
-        assert_eq!(
-            serde_json::to_value(s.scene.panels[5].divides).unwrap(),
-            serde_json::json!({ "between": [ids[3], ids[4]], "across": 1, "distance": 55.5, "room": 114.0, "keeps_share": true })
-        );
+        assert_eq!(serde_json::to_value(&s.snaps).unwrap()[0]["alignment"], "centered");
+        assert_eq!(serde_json::to_value(s.scene.panels[5].divides).unwrap(), serde_json::json!({ "between": [ids[3], ids[4]], "across": 1, "distance": 55.5, "room": 114.0, "keeps_share": true }));
         assert_eq!(s.undo.as_deref(), Some("Add divider"));
         // The Move tool's request slides it and snaps the same way.
-        let moved = format!(
-            r#"{{"command":"move_panel","args":{{"id":{divider},"by":[0,-19.5,0],"snap":2,"in_drag":true}}}}"#
-        );
+        let moved = format!(r#"{{"command":"move_panel","args":{{"id":{divider},"by":[0,-19.5,0],"snap":2,"in_drag":true}}}}"#);
         let s = h.request(serde_json::from_str(&moved).unwrap()).unwrap();
         assert_eq!(s.snaps[0].name, "1/3");
-        let place = format!(
-            r#"{{"command":"set_divider_place","args":{{"id":{divider},"distance":20,"keep_share":false}}}}"#
-        );
+        let place = format!(r#"{{"command":"set_divider_place","args":{{"id":{divider},"distance":20,"keep_share":false}}}}"#);
         let s = h.request(serde_json::from_str(&place).unwrap()).unwrap();
         assert_eq!(s.scene.panels[5].origin[1], 26.0);
     }
@@ -3516,47 +2478,29 @@ mod tests {
         ask(r#"{"command":"end_stroke"}"#).unwrap();
         let s = ask(&format!(r#"{{"command":"move_panel_edge","args":{{"id":{id},"edge":{edge},"to":[250,0],"in_drag":false}}}}"#)).unwrap();
         assert_eq!(s.scene.panels[0].size, [250.0, 120.0]);
-        let s = ask(&format!(
-            r#"{{"command":"set_panel_size","args":{{"id":{id},"width":80,"length":40}}}}"#
-        ))
-        .unwrap();
-        assert_eq!(
-            (s.scene.panels[0].size, s.undo.as_deref()),
-            ([80.0, 40.0], Some("Resize panel"))
-        );
+        let s = ask(&format!(r#"{{"command":"set_panel_size","args":{{"id":{id},"width":80,"length":40}}}}"#)).unwrap();
+        assert_eq!((s.scene.panels[0].size, s.undo.as_deref()), ([80.0, 40.0], Some("Resize panel")));
         let s = ask(r#"{"command":"set_display_units","args":{"units":"in"}}"#).unwrap();
         assert_eq!(s.display_units, DisplayUnits::Inches);
         let material = s.materials[0].id;
         let s = ask(&format!(r#"{{"command":"set_material_numbers","args":{{"id":{material},"thickness":6,"kerf":0.2}}}}"#)).unwrap();
         assert_eq!(s.scene.panels[0].thickness, 6.0);
         let s = ask(r#"{"command":"undo"}"#).unwrap();
-        assert_eq!(
-            (s.scene.panels[0].thickness, s.redo.as_deref()),
-            (3.0, Some("Change material"))
-        );
+        assert_eq!((s.scene.panels[0].thickness, s.redo.as_deref()), (3.0, Some("Change material")));
         let s = ask(r#"{"command":"redo"}"#).unwrap();
         assert_eq!(s.scene.panels[0].thickness, 6.0);
-        let s = ask(&format!(
-            r#"{{"command":"delete_panel","args":{{"id":{id}}}}}"#
-        ))
-        .unwrap();
+        let s = ask(&format!(r#"{{"command":"delete_panel","args":{{"id":{id}}}}}"#)).unwrap();
         assert!(s.scene.panels.is_empty());
         assert_eq!(ask(r#"{"command":"snapshot"}"#).unwrap(), s);
         assert_eq!(ask(r#"{"command":"cancel_stroke"}"#).unwrap(), s);
 
-        let refusal = ask(&format!(
-            r#"{{"command":"set_material_numbers","args":{{"id":{material},"thickness":0,"kerf":0.2}}}}"#
-        ));
-        assert_eq!(
-            refusal.unwrap_err(),
-            "Material thickness must be greater than zero"
-        );
+        let refusal = ask(&format!(r#"{{"command":"set_material_numbers","args":{{"id":{material},"thickness":0,"kerf":0.2}}}}"#));
+        assert_eq!(refusal.unwrap_err(), "Material thickness must be greater than zero");
         assert!(serde_json::from_str::<Request>(r#"{"command":"format_disk"}"#).is_err());
     }
 
     fn temp(name: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("boxcad-session-tests-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("boxcad-session-tests-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder.join(name)
     }
@@ -3566,30 +2510,20 @@ mod tests {
         let path = temp("Keepsake box.boxcad");
         let request = |command: &str| {
             let path = serde_json::to_string(&path).unwrap();
-            serde_json::from_str::<Request>(&format!(
-                r#"{{"command":"{command}","args":{{"path":{path}}}}}"#
-            ))
-            .unwrap()
+            serde_json::from_str::<Request>(&format!(r#"{{"command":"{command}","args":{{"path":{path}}}}}"#)).unwrap()
         };
 
         let mut h = new_design();
         let id = h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
         let s = h.snapshot();
-        assert_eq!(
-            (s.name.as_str(), s.file, s.modified),
-            ("Untitled", None, true)
-        );
+        assert_eq!((s.name.as_str(), s.file, s.modified), ("Untitled", None, true));
 
         let s = h.request(request("save")).unwrap();
         assert_eq!(s.name, "Keepsake box");
         assert_eq!(s.file.as_deref(), path.to_str());
         assert!(!s.modified);
-        assert_eq!(
-            s.undo.as_deref(),
-            Some("Draw panel"),
-            "saving keeps the undo history"
-        );
+        assert_eq!(s.undo.as_deref(), Some("Draw panel"), "saving keeps the undo history");
 
         // Edit, then undo back to what was saved.
         h.set_panel_size(id, 50.0, 50.0).unwrap();
@@ -3600,18 +2534,12 @@ mod tests {
         // A different session opens the same file and finds the same design.
         let mut other = new_design();
         let s = other.request(request("open")).unwrap();
-        assert_eq!(
-            (s.name.as_str(), s.modified, s.undo),
-            ("Keepsake box", false, None)
-        );
+        assert_eq!((s.name.as_str(), s.modified, s.undo), ("Keepsake box", false, None));
         assert_eq!(s.scene, h.snapshot().scene);
         assert_eq!(other.document(), h.document());
 
         let s = other.request(Request::New).unwrap();
-        assert_eq!(
-            (s.name.as_str(), s.file, s.modified),
-            ("Untitled", None, false)
-        );
+        assert_eq!((s.name.as_str(), s.file, s.modified), ("Untitled", None, false));
         assert!(s.scene.panels.is_empty());
         std::fs::remove_file(&path).unwrap();
     }
@@ -3625,30 +2553,17 @@ mod tests {
 
         let missing = temp("missing.boxcad");
         let refusal = h.request(Request::Open { path: missing }).unwrap_err();
-        assert_eq!(
-            refusal,
-            "Could not open \"missing.boxcad\": the file or folder was not found"
-        );
+        assert_eq!(refusal, "Could not open \"missing.boxcad\": the file or folder was not found");
 
         let wrong = temp("notes.boxcad");
         std::fs::write(&wrong, "{\"shopping\": [\"plywood\"]}").unwrap();
-        let refusal = h
-            .request(Request::Open {
-                path: wrong.clone(),
-            })
-            .unwrap_err();
-        assert!(
-            refusal.ends_with("this is not a Box CAD project file"),
-            "{refusal}"
-        );
+        let refusal = h.request(Request::Open { path: wrong.clone() }).unwrap_err();
+        assert!(refusal.ends_with("this is not a Box CAD project file"), "{refusal}");
         std::fs::remove_file(&wrong).unwrap();
 
         let nowhere = temp("no-such-folder").join("box.boxcad");
         let refusal = h.request(Request::Save { path: nowhere }).unwrap_err();
-        assert_eq!(
-            refusal,
-            "Could not save \"box.boxcad\": the file or folder was not found"
-        );
+        assert_eq!(refusal, "Could not save \"box.boxcad\": the file or folder was not found");
 
         assert_eq!(h.snapshot(), before);
     }
@@ -3659,15 +2574,9 @@ mod tests {
         let path = temp("lid.svg");
         let request = |format: &str| {
             let path = serde_json::to_string(&path).unwrap();
-            serde_json::from_str::<Request>(&format!(
-                r#"{{"command":"export","args":{{"path":{path},"format":"{format}"}}}}"#
-            ))
-            .unwrap()
+            serde_json::from_str::<Request>(&format!(r#"{{"command":"export","args":{{"path":{path},"format":"{format}"}}}}"#)).unwrap()
         };
-        assert_eq!(
-            h.request(request("svg")).unwrap_err(),
-            "Draw a panel before exporting"
-        );
+        assert_eq!(h.request(request("svg")).unwrap_err(), "Draw a panel before exporting");
 
         h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
@@ -3676,11 +2585,7 @@ mod tests {
         assert_eq!(h.request(request("svg")).unwrap(), before);
         assert!(std::fs::read_to_string(&path).unwrap().contains("<svg"));
         h.request(request("lbrn2")).unwrap();
-        assert!(
-            std::fs::read_to_string(path.with_extension("lbrn2"))
-                .unwrap()
-                .contains("<LightBurnProject")
-        );
+        assert!(std::fs::read_to_string(path.with_extension("lbrn2")).unwrap().contains("<LightBurnProject"));
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(path.with_extension("lbrn2")).unwrap();
     }
@@ -3693,35 +2598,16 @@ mod tests {
         h.end_stroke();
         assert!(h.snapshot().flat.sheets[0].parts[0].oversized);
 
-        let request = format!(
-            r#"{{"command":"set_material_sheet","args":{{"id":{material},"width":1200,"length":600}}}}"#
-        );
+        let request = format!(r#"{{"command":"set_material_sheet","args":{{"id":{material},"width":1200,"length":600}}}}"#);
         let s = h.request(serde_json::from_str(&request).unwrap()).unwrap();
-        assert_eq!(
-            (s.flat.sheets[0].width, s.flat.sheets[0].length),
-            (1200.0, 600.0)
-        );
+        assert_eq!((s.flat.sheets[0].width, s.flat.sheets[0].length), (1200.0, 600.0));
         assert!(!s.flat.sheets[0].parts[0].oversized && s.flat.warnings.is_empty());
         assert_eq!(s.undo.as_deref(), Some("Change sheet size"));
 
-        assert_eq!(
-            h.set_material_sheet(material, 0.0, 600.0)
-                .unwrap_err()
-                .to_string(),
-            "Sheet width must be greater than zero"
-        );
-        assert_eq!(
-            h.set_material_sheet(material, 1200.0, -1.0)
-                .unwrap_err()
-                .to_string(),
-            "Sheet length must be greater than zero"
-        );
+        assert_eq!(h.set_material_sheet(material, 0.0, 600.0).unwrap_err().to_string(), "Sheet width must be greater than zero");
+        assert_eq!(h.set_material_sheet(material, 1200.0, -1.0).unwrap_err().to_string(), "Sheet length must be greater than zero");
         h.set_material_sheet(material, 1200.0, 600.0).unwrap();
-        assert_eq!(
-            h.undo_labels().count(),
-            2,
-            "setting the same size is not an edit"
-        );
+        assert_eq!(h.undo_labels().count(), 2, "setting the same size is not an edit");
         h.undo();
         assert!(h.snapshot().flat.sheets[0].parts[0].oversized);
     }
@@ -3736,10 +2622,7 @@ mod tests {
     }
 
     fn export_to(path: &std::path::Path) -> Request {
-        Request::Export {
-            path: path.to_owned(),
-            format: Format::Svg,
-        }
+        Request::Export { path: path.to_owned(), format: Format::Svg }
     }
 
     #[test]
@@ -3748,68 +2631,29 @@ mod tests {
         let path = temp("trial.svg");
 
         let mut trial = app_first_run_on("2026-12-01", &seller);
-        let s = trial
-            .request(Request::AddPanel {
-                a: [0.0, 0.0],
-                b: [100.0, 60.0],
-                plane: Plane::ground(),
-            })
-            .unwrap();
+        let s = trial.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0], plane: Plane::ground() }).unwrap();
         assert_eq!(s.license, Standing::Trial { days_left: 5 });
         assert!(trial.request(export_to(&path)).is_ok());
 
         let mut ended = app_first_run_on("2026-11-01", &seller);
-        let s = ended
-            .request(Request::AddPanel {
-                a: [0.0, 0.0],
-                b: [100.0, 60.0],
-                plane: Plane::ground(),
-            })
-            .unwrap();
+        let s = ended.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0], plane: Plane::ground() }).unwrap();
         assert_eq!(s.license, Standing::TrialEnded);
-        assert_eq!(
-            ended.request(export_to(&path)).unwrap_err(),
-            "The trial has ended. Enter a license to export"
-        );
+        assert_eq!(ended.request(export_to(&path)).unwrap_err(), "The trial has ended. Enter a license to export");
         // Everything else still works: edit, undo, save, open.
         ended.request(Request::EndStroke).unwrap();
         ended.request(Request::Undo).unwrap();
         ended.request(Request::Redo).unwrap();
         let project = temp("after-trial.boxcad");
-        assert!(
-            ended
-                .request(Request::Save {
-                    path: project.clone()
-                })
-                .is_ok()
-        );
-        assert_eq!(
-            ended
-                .request(Request::Open {
-                    path: project.clone()
-                })
-                .unwrap()
-                .design
-                .scene
-                .panels
-                .len(),
-            1
-        );
+        assert!(ended.request(Request::Save { path: project.clone() }).is_ok());
+        assert_eq!(ended.request(Request::Open { path: project.clone() }).unwrap().design.scene.panels.len(), 1);
 
         // A license unlocks export at once, and removing it locks it again.
         let key = seller.sell(&["boxcad"], "2027-11-28");
         let s = ended.request(Request::EnterLicense { key }).unwrap();
         assert!(matches!(s.license, Standing::Licensed { .. }));
-        assert_eq!(
-            s.design.scene.panels.len(),
-            1,
-            "entering a license leaves the design alone"
-        );
+        assert_eq!(s.design.scene.panels.len(), 1, "entering a license leaves the design alone");
         assert!(ended.request(export_to(&path)).is_ok());
-        assert_eq!(
-            ended.request(Request::RemoveLicense).unwrap().license,
-            Standing::TrialEnded
-        );
+        assert_eq!(ended.request(Request::RemoveLicense).unwrap().license, Standing::TrialEnded);
         assert!(ended.request(export_to(&path)).is_err());
 
         std::fs::remove_file(&path).unwrap();
@@ -3820,35 +2664,13 @@ mod tests {
     fn the_app_passes_on_what_a_move_snapped_to() {
         let seller = crate::license::testing::Seller::new();
         let mut app = app_first_run_on("2026-12-01", &seller);
-        app.request(Request::AddPanel {
-            a: [0.0, 0.0],
-            b: [100.0, 60.0],
-            plane: Plane::ground(),
-        })
-        .unwrap();
+        app.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0], plane: Plane::ground() }).unwrap();
         app.request(Request::EndStroke).unwrap();
-        let s = app
-            .request(Request::AddPanel {
-                a: [150.0, 0.0],
-                b: [200.0, 60.0],
-                plane: Plane::ground(),
-            })
-            .unwrap();
+        let s = app.request(Request::AddPanel { a: [150.0, 0.0], b: [200.0, 60.0], plane: Plane::ground() }).unwrap();
         app.request(Request::EndStroke).unwrap();
         let id = s.design.scene.panels[1].id;
-        let s = app
-            .request(Request::MovePanel {
-                id,
-                by: [-48.0, 0.0, 0.0],
-                snap: Some(3.0),
-                in_drag: false,
-            })
-            .unwrap();
-        assert_eq!(
-            s.design.snaps.len(),
-            2,
-            "against the first panel, and level with it"
-        );
+        let s = app.request(Request::MovePanel { id, by: [-48.0, 0.0, 0.0], snap: Some(3.0), in_drag: false }).unwrap();
+        assert_eq!(s.design.snaps.len(), 2, "against the first panel, and level with it");
         assert_eq!(s.design.scene.panels[1].outline[0], [150.0, 0.0]);
         assert_eq!(s.design.scene.panels[1].origin, [-50.0, 0.0, 0.0]);
         assert!(app.snapshot().design.snaps.is_empty());
@@ -3858,21 +2680,10 @@ mod tests {
     fn a_bad_license_key_is_refused_in_plain_words() {
         let seller = crate::license::testing::Seller::new();
         let mut app = app_first_run_on("2026-12-01", &seller);
-        let enter = |key: &str| {
-            serde_json::from_str::<Request>(&format!(
-                r#"{{"command":"enter_license","args":{{"key":"{key}"}}}}"#
-            ))
-            .unwrap()
-        };
-        assert_eq!(
-            app.request(enter("hello")).unwrap_err(),
-            "That is not a Box CAD license key"
-        );
+        let enter = |key: &str| serde_json::from_str::<Request>(&format!(r#"{{"command":"enter_license","args":{{"key":"{key}"}}}}"#)).unwrap();
+        assert_eq!(app.request(enter("hello")).unwrap_err(), "That is not a Box CAD license key");
         let forged = crate::license::testing::Seller::new().sell(&["boxcad"], "2099-01-01");
-        assert_eq!(
-            app.request(enter(&forged)).unwrap_err(),
-            "That license key is not valid. Check that all of it was copied"
-        );
+        assert_eq!(app.request(enter(&forged)).unwrap_err(), "That license key is not valid. Check that all of it was copied");
         assert_eq!(app.snapshot().license, Standing::Trial { days_left: 5 });
     }
 
@@ -3882,16 +2693,9 @@ mod tests {
         let app = app_first_run_on("2026-12-01", &seller);
         let json = serde_json::to_value(app.snapshot()).unwrap();
         assert_eq!(json["name"], "Untitled");
-        assert_eq!(
-            json["license"],
-            serde_json::json!({ "state": "trial", "days_left": 5 })
-        );
+        assert_eq!(json["license"], serde_json::json!({ "state": "trial", "days_left": 5 }));
         let mut licensed = app_first_run_on("2026-12-01", &seller);
-        let s = licensed
-            .request(Request::EnterLicense {
-                key: seller.sell(&["boxcad"], "2027-11-28"),
-            })
-            .unwrap();
+        let s = licensed.request(Request::EnterLicense { key: seller.sell(&["boxcad"], "2027-11-28") }).unwrap();
         assert_eq!(
             serde_json::to_value(s).unwrap()["license"],
             serde_json::json!({ "state": "licensed", "name": "Ada Maker", "updates_until": "2027-11-28" })

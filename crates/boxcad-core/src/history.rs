@@ -62,11 +62,7 @@ impl History {
     /// undone can no longer be redone.
     pub fn apply(&mut self, label: impl Into<String>, edit: Edit) -> Result<(), EditError> {
         let inverse = self.document.apply(edit)?;
-        self.undo.push(Step {
-            label: label.into(),
-            edit: inverse,
-            leads_to: self.state,
-        });
+        self.undo.push(Step { label: label.into(), edit: inverse, leads_to: self.state });
         self.redo.clear();
         self.state = self.next_state;
         self.next_state += 1;
@@ -107,12 +103,7 @@ impl History {
     /// Make any edit as one moment of a drag that changes several items at
     /// once. `key` names the drag: every moment under the same key is one undo
     /// step, as in [`History::apply_stroke`].
-    pub fn apply_stroke_edit(
-        &mut self,
-        label: impl Into<String>,
-        key: ItemId,
-        edit: Edit,
-    ) -> Result<(), EditError> {
+    pub fn apply_stroke_edit(&mut self, label: impl Into<String>, key: ItemId, edit: Edit) -> Result<(), EditError> {
         if self.stroke != Some(key) {
             return self.apply_opening_stroke(label, edit, key);
         }
@@ -123,12 +114,7 @@ impl History {
         let step = self.undo.last_mut().expect("a drag in progress has a step");
         match &mut step.edit {
             Edit::Group(moments) => moments.insert(0, inverse),
-            first => {
-                *first = Edit::Group(vec![
-                    inverse,
-                    std::mem::replace(first, Edit::Group(Vec::new())),
-                ])
-            }
+            first => *first = Edit::Group(vec![inverse, std::mem::replace(first, Edit::Group(Vec::new()))]),
         }
         self.state = self.next_state;
         self.next_state += 1;
@@ -154,24 +140,14 @@ impl History {
     /// Step back one edit. Returns its label, or `None` if there is nothing to undo.
     pub fn undo(&mut self) -> Option<String> {
         self.stroke = None;
-        Self::step(
-            &mut self.document,
-            &mut self.state,
-            &mut self.undo,
-            &mut self.redo,
-        )
+        Self::step(&mut self.document, &mut self.state, &mut self.undo, &mut self.redo)
     }
 
     /// Step forward one undone edit. Returns its label, or `None` if there is
     /// nothing to redo.
     pub fn redo(&mut self) -> Option<String> {
         self.stroke = None;
-        Self::step(
-            &mut self.document,
-            &mut self.state,
-            &mut self.redo,
-            &mut self.undo,
-        )
+        Self::step(&mut self.document, &mut self.state, &mut self.redo, &mut self.undo)
     }
 
     fn step(
@@ -184,11 +160,7 @@ impl History {
         let back = document
             .apply(step.edit)
             .expect("a recorded edit applies to the state it was recorded for");
-        to.push(Step {
-            label: step.label.clone(),
-            edit: back,
-            leads_to: *state,
-        });
+        to.push(Step { label: step.label.clone(), edit: back, leads_to: *state });
         *state = step.leads_to;
         Some(step.label)
     }
@@ -273,18 +245,11 @@ mod tests {
 
     fn add(history: &mut History, name: &str) {
         let p = parameter(history, name, 1.0);
-        history
-            .apply(format!("Add {name}"), Edit::add(Item::Parameter(p)))
-            .unwrap();
+        history.apply(format!("Add {name}"), Edit::add(Item::Parameter(p))).unwrap();
     }
 
     fn names(history: &History) -> Vec<&str> {
-        history
-            .document()
-            .parameters
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect()
+        history.document().parameters.iter().map(|p| p.name.as_str()).collect()
     }
 
     #[test]
@@ -293,10 +258,7 @@ mod tests {
         add(&mut h, "a");
         add(&mut h, "b");
         add(&mut h, "c");
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Add a", "Add b", "Add c"]
-        );
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a", "Add b", "Add c"]);
 
         assert_eq!(h.next_undo(), Some("Add c"));
         assert_eq!(h.next_redo(), None);
@@ -335,10 +297,7 @@ mod tests {
         let mut h = History::new(Document::new("Test"));
         add(&mut h, "a");
         let clash = parameter(&mut h, "a", 2.0);
-        assert!(
-            h.apply("Add a again", Edit::add(Item::Parameter(clash)))
-                .is_err()
-        );
+        assert!(h.apply("Add a again", Edit::add(Item::Parameter(clash))).is_err());
         assert_eq!(h.undo_labels().count(), 1);
     }
 
@@ -347,12 +306,7 @@ mod tests {
         let mut h = History::new(Document::new("Test"));
         add(&mut h, "a");
         let original = h.document().parameters[0].clone();
-        let at = |value: f64| {
-            Item::Parameter(Parameter {
-                value,
-                ..original.clone()
-            })
-        };
+        let at = |value: f64| Item::Parameter(Parameter { value, ..original.clone() });
 
         for value in [2.0, 3.0, 4.0] {
             h.apply_stroke("Drag a", at(value)).unwrap();
@@ -379,41 +333,15 @@ mod tests {
         let a = h.document().parameters[0].clone();
         let b = h.document().parameters[1].clone();
 
-        h.apply_stroke(
-            "Drag a",
-            Item::Parameter(Parameter {
-                value: 5.0,
-                ..a.clone()
-            }),
-        )
-        .unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 5.0, ..a.clone() })).unwrap();
         // Dragging something else, an ordinary edit, or an undo each end the drag.
-        h.apply_stroke("Drag b", Item::Parameter(Parameter { value: 6.0, ..b }))
-            .unwrap();
-        h.apply_stroke(
-            "Drag a",
-            Item::Parameter(Parameter {
-                value: 7.0,
-                ..a.clone()
-            }),
-        )
-        .unwrap();
-        assert_eq!(
-            h.undo_labels().collect::<Vec<_>>(),
-            ["Add a", "Add b", "Drag a", "Drag b", "Drag a"]
-        );
+        h.apply_stroke("Drag b", Item::Parameter(Parameter { value: 6.0, ..b })).unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 7.0, ..a.clone() })).unwrap();
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a", "Add b", "Drag a", "Drag b", "Drag a"]);
         add(&mut h, "c");
-        h.apply_stroke(
-            "Drag a",
-            Item::Parameter(Parameter {
-                value: 8.0,
-                ..a.clone()
-            }),
-        )
-        .unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 8.0, ..a.clone() })).unwrap();
         h.undo();
-        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 9.0, ..a }))
-            .unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 9.0, ..a })).unwrap();
         assert_eq!(h.undo_labels().count(), 7);
         h.undo();
         assert_eq!(h.document().parameters[0].value, 7.0);
@@ -427,22 +355,8 @@ mod tests {
         let a = h.document().parameters[0].clone();
         assert!(!h.cancel_stroke(), "nothing to cancel yet");
 
-        h.apply_stroke(
-            "Drag a",
-            Item::Parameter(Parameter {
-                value: 5.0,
-                ..a.clone()
-            }),
-        )
-        .unwrap();
-        h.apply_stroke(
-            "Drag a",
-            Item::Parameter(Parameter {
-                value: 6.0,
-                ..a.clone()
-            }),
-        )
-        .unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 5.0, ..a.clone() })).unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 6.0, ..a.clone() })).unwrap();
         assert!(h.cancel_stroke());
         assert_eq!(h.document().parameters[0], a);
         assert!(!h.can_redo() && !h.is_modified());
@@ -452,10 +366,8 @@ mod tests {
         // A drag that began by adding something takes that thing away again.
         let b = parameter(&mut h, "b", 1.0);
         let id = Item::Parameter(b.clone()).id();
-        h.apply_opening_stroke("Draw b", Edit::add(Item::Parameter(b.clone())), id)
-            .unwrap();
-        h.apply_stroke("Draw b", Item::Parameter(Parameter { value: 2.0, ..b }))
-            .unwrap();
+        h.apply_opening_stroke("Draw b", Edit::add(Item::Parameter(b.clone())), id).unwrap();
+        h.apply_stroke("Draw b", Item::Parameter(Parameter { value: 2.0, ..b })).unwrap();
         assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Add a", "Draw b"]);
         assert!(h.cancel_stroke());
         assert_eq!(names(&h), ["a"]);
@@ -466,26 +378,9 @@ mod tests {
         let mut h = History::new(Document::new("Test"));
         add(&mut h, "a");
         let a = h.document().parameters[0].clone();
-        h.apply_stroke(
-            "Drag a",
-            Item::Parameter(Parameter {
-                value: 5.0,
-                ..a.clone()
-            }),
-        )
-        .unwrap();
-        assert!(
-            h.apply_stroke(
-                "Drag a",
-                Item::Parameter(Parameter {
-                    value: f64::NAN,
-                    ..a.clone()
-                })
-            )
-            .is_err()
-        );
-        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 6.0, ..a }))
-            .unwrap();
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 5.0, ..a.clone() })).unwrap();
+        assert!(h.apply_stroke("Drag a", Item::Parameter(Parameter { value: f64::NAN, ..a.clone() })).is_err());
+        h.apply_stroke("Drag a", Item::Parameter(Parameter { value: 6.0, ..a })).unwrap();
         assert_eq!(h.undo_labels().count(), 2);
         assert_eq!(h.document().parameters[0].value, 6.0);
     }
@@ -502,10 +397,7 @@ mod tests {
         add(&mut h, "b");
         assert!(h.is_modified());
         h.undo();
-        assert!(
-            !h.is_modified(),
-            "undoing back to the saved state is not a change"
-        );
+        assert!(!h.is_modified(), "undoing back to the saved state is not a change");
         h.undo();
         assert!(h.is_modified());
         h.redo();

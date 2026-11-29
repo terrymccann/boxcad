@@ -14,13 +14,7 @@ pub fn one_panel(width: f64, length: f64, thickness: f64, kerf: f64) -> Result<H
 
 /// The same panel on any plane, with a corner at the plane's origin: lying
 /// flat or standing upright.
-pub fn one_panel_on(
-    plane: Plane,
-    width: f64,
-    length: f64,
-    thickness: f64,
-    kerf: f64,
-) -> Result<History, EditError> {
+pub fn one_panel_on(plane: Plane, width: f64, length: f64, thickness: f64, kerf: f64) -> Result<History, EditError> {
     let mut history = History::new(Document::new("Sample panel"));
 
     let material = Material {
@@ -28,10 +22,7 @@ pub fn one_panel_on(
         name: "Birch ply".into(),
         thickness,
         kerf,
-        sheet: SheetSize {
-            width: 600.0,
-            length: 400.0,
-        },
+        sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
     };
@@ -40,15 +31,8 @@ pub fn one_panel_on(
 
     let sketch_id = SketchId(history.allocate_id());
     let sides = std::array::from_fn(|_| EntityId(history.allocate_id()));
-    let outline = Sketch::rectangle(
-        sketch_id,
-        "Panel outline",
-        plane,
-        [0.0, 0.0],
-        width,
-        length,
-        sides,
-    );
+    let outline =
+        Sketch::rectangle(sketch_id, "Panel outline", plane, [0.0, 0.0], width, length, sides);
     let panel = Panel {
         id: PanelId(history.allocate_id()),
         name: "Panel".into(),
@@ -58,37 +42,25 @@ pub fn one_panel_on(
     };
     history.apply(
         "Draw panel",
-        Edit::Group(vec![
-            Edit::add(Item::Sketch(outline)),
-            Edit::add(Item::Panel(panel)),
-        ]),
+        Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(panel))]),
     )?;
     Ok(history)
 }
 
 /// An open box of one material standing at the origin, made the way the Box
 /// tool makes it. Sizes are the box's outside, in millimeters.
-pub fn open_box(
-    shape: crate::boxes::BoxShape,
-    thickness: f64,
-    kerf: f64,
-) -> Result<History, String> {
+pub fn open_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64) -> Result<History, String> {
     let mut history = History::new(Document::new("Sample box"));
     let material = Material {
         id: MaterialId(history.allocate_id()),
         name: "Birch ply".into(),
         thickness,
         kerf,
-        sheet: SheetSize {
-            width: 600.0,
-            length: 400.0,
-        },
+        sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
     };
-    history
-        .apply("Add material", Edit::add(Item::Material(material)))
-        .map_err(|e| e.to_string())?;
+    history.apply("Add material", Edit::add(Item::Material(material))).map_err(|e| e.to_string())?;
     history.add_box(shape).map_err(|e| e.to_string())?;
     history.end_stroke();
     Ok(history)
@@ -99,39 +71,21 @@ pub fn open_box(
 /// spaced from left to right. Each is three quarters of the walls' height.
 /// They are placed the way the Divider tool places them: pressed on a wall,
 /// and held between it and the wall it faces.
-pub fn divided_box(
-    shape: crate::boxes::BoxShape,
-    thickness: f64,
-    kerf: f64,
-    dividers: u32,
-    crossing: u32,
-) -> Result<History, String> {
+pub fn divided_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64, dividers: u32, crossing: u32) -> Result<History, String> {
     let mut history = open_box(shape, thickness, kerf)?;
     let outside = crate::rect::Rect::spanning(shape.a, shape.b);
     let rise = (shape.height - thickness) * 0.75;
-    let (front_wall, left_wall) = (
-        history.document().panels[1].id,
-        history.document().panels[3].id,
-    );
+    let (front_wall, left_wall) = (history.document().panels[1].id, history.document().panels[3].id);
     // Along the box's length, then along its width.
     for (wall, count, axis) in [(left_wall, dividers, 1), (front_wall, crossing, 0)] {
         let inside = outside.max[axis] - outside.min[axis] - 2.0 * thickness;
         for i in 1..=count {
             // The middle of each divider sits at an even share of the inside.
-            let middle =
-                outside.min[axis] + thickness + inside * f64::from(i) / f64::from(count + 1);
-            let mut pressed = [
-                outside.min[0] + thickness,
-                outside.min[1] + thickness,
-                thickness + rise / 2.0,
-            ];
+            let middle = outside.min[axis] + thickness + inside * f64::from(i) / f64::from(count + 1);
+            let mut pressed = [outside.min[0] + thickness, outside.min[1] + thickness, thickness + rise / 2.0];
             pressed[axis] = middle;
-            let divider = history
-                .add_divider_reaching(wall, pressed, true)
-                .map_err(|e| e.to_string())?;
-            history
-                .set_panel_size(divider, 1.0, rise)
-                .map_err(|e| e.to_string())?;
+            let divider = history.add_divider_reaching(wall, pressed, true).map_err(|e| e.to_string())?;
+            history.set_panel_size(divider, 1.0, rise).map_err(|e| e.to_string())?;
             history.end_stroke();
         }
     }

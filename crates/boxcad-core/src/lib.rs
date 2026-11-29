@@ -29,14 +29,14 @@ pub mod snap;
 
 pub use edit::{Edit, EditError, Item, ItemId};
 pub use history::History;
-pub use id::{AttachmentId, EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
-pub use model::{
-    Along, Attachment, DisplayUnits, Document, Entity, Grain, Joint, JointEnd, JointKind, Material,
-    ModelError, Panel, Parameter, ParameterUnit, Plane, Shape, SheetSize, Sketch, Span,
-    ThicknessSide,
-};
 pub use scene::{EdgeView, PanelView, Scene, scene};
 pub use session::{App, AppSnapshot, Request, Snapshot};
+pub use id::{AttachmentId, EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
+pub use model::{
+    Along, Attachment, DisplayUnits, Document, Entity, Grain, Joint, JointEnd, JointKind, Material, ModelError, Panel, Parameter,
+    ParameterUnit, Span,
+    Plane, Shape, SheetSize, Sketch, ThicknessSide,
+};
 
 /// The core library's version, which follows the app's.
 pub fn version() -> &'static str {
@@ -55,12 +55,7 @@ mod tests {
             None => (version(), None),
         };
         let parts: Vec<&str> = numbers.split('.').collect();
-        assert_eq!(
-            parts.len(),
-            3,
-            "expected major.minor.patch, got {}",
-            version()
-        );
+        assert_eq!(parts.len(), 3, "expected major.minor.patch, got {}", version());
         assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()));
         assert!(label.is_none_or(|l| !l.is_empty()));
     }
