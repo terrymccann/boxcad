@@ -71,6 +71,29 @@ snaps.
 Joints are worked out from where panels are. Moving a wall away from a box
 removes its joints from both sides; moving it back restores them.
 
+## Floors, walls and how they hold together
+
+The Floor tool draws a flat panel named as a floor. The Walls tool raises walls
+on a floor: press the floor and drag up for a wall on every edge that has none,
+or press one edge for a single wall. The height typed is the box height, from
+the floor's underside to the top of the walls, as in the Box tool.
+
+A wall raised this way, or made by the Box tool, stands on its floor and holds
+on to it. Walls on the front and back edges run the floor's full width; walls
+on the left and right fit between whichever of those are there, and make room
+when one is added or take the space back when one is deleted.
+
+The floor leads and the walls follow. Resize or move the floor and its walls
+go with it, so moving the floor moves the whole box. A change to an attached
+wall is passed to the floor: moving a wall outward, or pulling one of its
+ends, moves the floor's edge, and the neighbouring walls follow. Pulling a
+wall's top edge changes only that wall. A wall cannot be lifted off its floor
+or slid along it. Changing the material's thickness rebuilds the box around
+the same outside.
+
+Deleting a floor frees its walls. A copy of a wall is free from the start.
+Boxes saved before this was built open as five separate panels.
+
 ## Names for sizes
 
 A panel or a sheet has a thickness, a width and a length. Height is only used

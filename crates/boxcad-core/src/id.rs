@@ -44,3 +44,7 @@ id_type!(
     /// Names a joint.
     JointId
 );
+id_type!(
+    /// Names an attachment.
+    AttachmentId
+);

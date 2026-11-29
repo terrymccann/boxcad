@@ -25,6 +25,13 @@ pub struct EdgeView {
     pub to: [f64; 2],
 }
 
+/// The floor edge a wall stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct StandsOn {
+    pub panel: PanelId,
+    pub edge: EntityId,
+}
+
 /// One panel, ready to draw.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PanelView {
@@ -52,6 +59,8 @@ pub struct PanelView {
     pub rectangular: bool,
     /// The outline's straight edges.
     pub edges: Vec<EdgeView>,
+    /// The floor edge this panel stands on and follows, if it is a wall attached to a floor.
+    pub stands_on: Option<StandsOn>,
     /// Why the panel cannot be drawn, if it cannot. The outline is then empty.
     pub problem: Option<String>,
 }
@@ -104,6 +113,7 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
                 size,
                 rectangular: crate::rect::rect_of(sketch).is_some(),
                 edges,
+                stands_on: crate::attach::attachment_of(document, panel.id).map(|a| StandsOn { panel: a.to, edge: a.edge }),
                 problem,
             })
         })
@@ -141,7 +151,7 @@ mod tests {
             assert!(p.rectangular);
             assert_eq!(p.edges.len(), 4);
             assert_eq!((p.edges[1].from, p.edges[1].to), ([200.0, 0.0], [200.0, 120.0]));
-            assert!(p.holes.is_empty() && p.problem.is_none());
+            assert!(p.holes.is_empty() && p.problem.is_none() && p.stands_on.is_none());
         }
     }
 

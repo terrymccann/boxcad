@@ -85,13 +85,15 @@ export class PanelTool implements ViewTool {
   private end: Vec2 | null = null;
   private panel: number | null = null;
 
-  constructor(private host: ToolHost) {
+  /** With `floor` set this is Create ▸ Floor: always flat, and the panel is named as a floor. */
+  constructor(private host: ToolHost, private floor = false) {
     this.stream = new Stream(host.problem);
   }
 
   down(e: PointerEvent): boolean {
     const ground = this.host.viewport.groundPoint(e);
     if (!ground) return false;
+    if (this.floor) this.sits = "flat";
     const drawing = planeThrough(snap(ground, this.host.snapshot().display_units), this.sits);
     this.plane = drawing.plane;
     this.start = drawing.start;
@@ -138,7 +140,7 @@ export class PanelTool implements ViewTool {
     if (!plane || !start) return;
     let snapshot: Snapshot;
     if (this.panel === null) {
-      snapshot = await api.addPanel(plane, start, end);
+      snapshot = this.floor ? await api.addFloor(start, end) : await api.addPanel(plane, start, end);
       this.panel = snapshot.scene.panels[snapshot.scene.panels.length - 1].id;
     } else {
       snapshot = await api.setPanelRect(this.panel, start, end, true);
@@ -316,11 +318,24 @@ export class PushPullTool implements ViewTool {
   }
 
   hover(e: PointerEvent) {
-    this.host.viewport.setHotEdge(this.host.viewport.edgeAt(e));
+    this.host.viewport.setHotEdge(this.floorEdgeUnder(this.host.viewport.edgeAt(e)));
+  }
+
+  /**
+   * The foot of a wall that stands on a floor lies along the floor's own
+   * edge and cannot move by itself, so grabbing it grabs the floor's edge.
+   */
+  private floorEdgeUnder(edge: EdgeRef | null): EdgeRef | null {
+    const wall = edge && this.host.snapshot().scene.panels.find((p) => p.id === edge.panel);
+    const grabbed = wall?.edges.find((each) => each.id === edge!.edge);
+    if (!wall?.stands_on || !grabbed) return edge;
+    const lowest = Math.min(...wall.edges.map((each) => Math.min(each.from[1], each.to[1])));
+    const isFoot = grabbed.from[1] === lowest && grabbed.to[1] === lowest;
+    return isFoot ? { panel: wall.stands_on.panel, edge: wall.stands_on.edge } : edge;
   }
 
   down(e: PointerEvent): boolean {
-    this.grabbed = this.host.viewport.edgeAt(e);
+    this.grabbed = this.floorEdgeUnder(this.host.viewport.edgeAt(e));
     this.moved = false;
     this.host.viewport.setHotEdge(this.grabbed);
     return this.grabbed !== null;
@@ -552,4 +567,148 @@ export class MoveTool implements ViewTool {
 /** Clear the dust that adding and subtracting leaves on a length. */
 function round(mm: number): number {
   return Math.round(mm * 1e6) / 1e6;
+}
+
+/**
+ * Create ▸ Walls: press a floor to raise a wall on every edge that has none,
+ * or press one of its edges for a single wall, and drag up for the height.
+ * The walls stay open to change, as one undo step, until the tool is finished
+ * or put away.
+ */
+export class WallsTool implements ViewTool {
+  cursor = "default";
+  /** Told the box height of the walls being raised, and null when there are none. */
+  onChange: (height: number | null) => void = () => {};
+  /** The box height new walls start at: the last one used. */
+  private start = 60;
+  private stream: Stream;
+  private raised: { walls: number[]; height: number } | null = null;
+  private drag: { floor: number; edges: number[]; plane: Plane; from: number; made: boolean } | null = null;
+
+  constructor(private host: ToolHost) {
+    this.stream = new Stream(host.problem);
+  }
+
+  /** The box height of the walls being raised, if there are any. */
+  get height(): number | null {
+    return this.raised?.height ?? null;
+  }
+
+  hover(e: PointerEvent) {
+    const edge = this.host.viewport.edgeAt(e);
+    this.host.viewport.setHotEdge(edge && this.floorAt(edge.panel) ? edge : null);
+  }
+
+  down(e: PointerEvent): boolean {
+    const view = this.host.viewport;
+    const hit = view.hitAt(e);
+    const floor = hit && this.floorAt(hit.panel);
+    if (!hit || !floor) return false;
+    // Near one of its edges means that edge alone; anywhere else means all of them.
+    const edge = view.edgeAt(e);
+    const edges = edge?.panel === floor.id ? [edge.edge] : floor.edges.map((each) => each.id);
+    const plane = view.uprightPlaneThrough(hit.point);
+    const from = view.planePoint(e, plane);
+    if (!from) return false;
+    this.finish();
+    this.drag = { floor: floor.id, edges, plane, from: from[1], made: false };
+    return true;
+  }
+
+  move(e: PointerEvent) {
+    const drag = this.drag;
+    const point = drag && this.host.viewport.planePoint(e, drag.plane);
+    if (!drag || !point) return;
+    const pulled = snap([0, this.start + point[1] - drag.from], this.units())[1];
+    const height = Math.max(pulled, Math.ceil(this.thickness() + 1));
+    this.stream.send(() => this.raise(drag, height, e));
+  }
+
+  up(e: PointerEvent) {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      // A press that never moved raises walls at the last height used.
+      if (drag && !drag.made) await this.raise(drag, this.start);
+      this.host.tag(null);
+      if (e.pointerType !== "mouse") this.host.viewport.setHotEdge(null);
+    });
+  }
+
+  cancel() {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      this.host.tag(null);
+      if (!drag?.made) return;
+      this.host.show(await api.cancelStroke());
+      this.forget();
+    });
+  }
+
+  /** Give the walls an exact box height. Rejects with the reason if refused. */
+  async setHeight(height: number) {
+    if (!this.raised) return;
+    this.host.show(await api.setWallsHeight(this.raised.walls, height));
+    this.raised.height = height;
+    this.onChange(height);
+  }
+
+  /** Finish the walls: they are one undo step, and the next press starts another. */
+  finish() {
+    if (!this.raised) return;
+    this.start = this.raised.height;
+    this.forget();
+    this.stream.send(async () => this.host.show(await api.endStroke()));
+  }
+
+  leave() {
+    this.drag = null;
+    this.host.tag(null);
+    this.host.viewport.setHotEdge(null);
+    this.finish();
+  }
+
+  /** The design changed some other way: if the walls are gone, as after Undo, let go of them. */
+  sync(snapshot: Snapshot) {
+    if (this.raised && !this.raised.walls.every((id) => snapshot.scene.panels.some((p) => p.id === id))) this.forget();
+  }
+
+  private forget() {
+    if (!this.raised) return;
+    this.raised = null;
+    this.onChange(null);
+  }
+
+  private async raise(drag: { floor: number; edges: number[]; made: boolean }, height: number, e?: PointerEvent) {
+    let snapshot: Snapshot;
+    if (!drag.made) {
+      const before = new Set(this.host.snapshot().scene.panels.map((p) => p.id));
+      snapshot = await api.addWalls(drag.floor, drag.edges, height);
+      drag.made = true;
+      this.raised = { walls: snapshot.scene.panels.filter((p) => !before.has(p.id)).map((p) => p.id), height };
+    } else if (this.raised) {
+      snapshot = await api.setWallsHeight(this.raised.walls, height);
+      this.raised.height = height;
+    } else {
+      return;
+    }
+    this.host.show(snapshot);
+    this.onChange(height);
+    if (e) this.host.tag(`Box height ${formatLength(height, snapshot.display_units)}`, e);
+  }
+
+  /** A panel that walls can stand on: a rectangle lying level. */
+  private floorAt(panel: number) {
+    const view = this.host.snapshot().scene.panels.find((p) => p.id === panel);
+    return view && view.rectangular && Math.abs(view.normal[2]) > 0.99 ? view : null;
+  }
+
+  private units(): Units {
+    return this.host.snapshot().display_units;
+  }
+
+  private thickness(): number {
+    return this.host.snapshot().materials[0]?.thickness ?? 0;
+  }
 }

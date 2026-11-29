@@ -29,6 +29,8 @@ export interface PanelView {
   rectangular: boolean;
   /** Its straight edges, in the panel's own x and y. */
   edges: { id: number; from: Vec2; to: Vec2 }[];
+  /** The floor edge this panel stands on and follows, if it is a wall attached to a floor. */
+  stands_on: { panel: number; edge: number } | null;
   /** Why the panel cannot be drawn, if it cannot. */
   problem: string | null;
 }
@@ -197,6 +199,16 @@ export const api = {
   /** Reshape a box while it is being drawn. `panels` are its floor and four walls, as they were made. */
   setBox: (panels: number[], a: Vec2, b: Vec2, height: number) =>
     ask("set_box", { panels, a, b, height, in_drag: true }),
+  /** Start drawing a floor: a rectangular panel lying on the ground. */
+  addFloor: (a: Vec2, b: Vec2) => ask("add_floor", { a, b }),
+  /**
+   * Raise walls on edges of a floor. `height` is the box height, from the
+   * floor's underside to the top of the walls. Edges that already have a wall
+   * are passed over. The new walls are the newest panels.
+   */
+  addWalls: (floor: number, edges: number[], height: number) => ask("add_walls", { floor, edges, height }),
+  /** Give walls that stand on a floor a new box height, as one moment of a drag. */
+  setWallsHeight: (panels: number[], height: number) => ask("set_walls_height", { panels, height, in_drag: true }),
   /** Make a rectangular panel span two corners. `inDrag` marks one moment of a drag. */
   setPanelRect: (id: number, a: Vec2, b: Vec2, inDrag: boolean) =>
     ask("set_panel_rect", { id, a, b, in_drag: inDrag }),

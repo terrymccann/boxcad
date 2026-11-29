@@ -8,6 +8,7 @@
 //! - Angles are degrees, counter-clockwise.
 //! - Space is right-handed with Z up. The ground is the XY plane.
 
+pub mod attach;
 pub mod boxes;
 pub mod edit;
 pub mod export;
@@ -30,9 +31,9 @@ pub use edit::{Edit, EditError, Item, ItemId};
 pub use history::History;
 pub use scene::{EdgeView, PanelView, Scene, scene};
 pub use session::{App, AppSnapshot, Request, Snapshot};
-pub use id::{EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
+pub use id::{AttachmentId, EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
 pub use model::{
-    DisplayUnits, Document, Entity, Grain, Joint, JointEnd, JointKind, Material, ModelError, Panel, Parameter,
+    Attachment, DisplayUnits, Document, Entity, Grain, Joint, JointEnd, JointKind, Material, ModelError, Panel, Parameter,
     ParameterUnit,
     Plane, Shape, SheetSize, Sketch, ThicknessSide,
 };
