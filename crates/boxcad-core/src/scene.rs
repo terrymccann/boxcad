@@ -2,7 +2,7 @@
 //! space, and how thick it is. The interface extrudes these for display and
 //! computes nothing else.
 
-use crate::id::{EntityId, PanelId};
+use crate::id::{EntityId, MaterialId, PanelId};
 use crate::joints::{Built, JointView, build};
 use crate::model::{Document, Shape, ThicknessSide};
 use crate::outline::outline;
@@ -53,6 +53,7 @@ pub struct PanelView {
     pub id: PanelId,
     pub name: String,
     pub material: String,
+    pub material_id: MaterialId,
     /// Millimeters, measured along `normal` from `origin`.
     pub thickness: f64,
     /// A point on the panel's lower face: the face the thickness grows from.
@@ -120,6 +121,7 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
                 id: panel.id,
                 name: panel.name.clone(),
                 material: material.name.clone(),
+                material_id: material.id,
                 thickness: material.thickness,
                 origin,
                 x_axis: plane.x_axis,

@@ -8,6 +8,7 @@ use crate::export::Format;
 use crate::flat::{Flat, flat, flat_of};
 use crate::history::History;
 use crate::id::{EntityId, JointId, MaterialId, PanelId, SketchId};
+use crate::library::{LibraryEntry, MaterialLibrary};
 use crate::license::{Date, LicenseStore, Standing};
 use crate::attach::{attachment_of, floor_for_wall, floor_redrawn, outward, room_between, side_of_attachment, span_of};
 use crate::id::AttachmentId;
@@ -59,6 +60,16 @@ pub enum SessionError {
     NoName,
     #[error("Another panel is already called {0}")]
     NameTaken(String),
+    #[error("That material is no longer in the design")]
+    NoSuchMaterial,
+    #[error("A material needs a name")]
+    MaterialNeedsName,
+    #[error("Another material is already called {0}")]
+    MaterialNameTaken(String),
+    #[error("{0} is still used by {1}. Give {2} another material first")]
+    MaterialInUse(String, String, &'static str),
+    #[error("A design needs at least one material")]
+    LastMaterial,
     #[error("Press an upright panel to stand a divider against it")]
     NotAWall,
     #[error("There is no panel facing that one for a divider to reach")]
@@ -187,6 +198,25 @@ pub enum Request {
     SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
     DeletePanel { id: PanelId },
+    /// Add a material to the design: a copy of `like`, or of the material
+    /// being drawn in. New panels are then drawn in it.
+    AddMaterial {
+        #[serde(default)]
+        like: Option<MaterialId>,
+    },
+    RenameMaterial { id: MaterialId, name: String },
+    /// Take a material out of the design. Refused while a panel is cut from it.
+    DeleteMaterial { id: MaterialId },
+    /// Draw new panels in this material. Not an undo step.
+    UseMaterial { id: MaterialId },
+    /// Cut these panels from another of the design's materials.
+    SetPanelsMaterial { ids: Vec<PanelId>, material: MaterialId },
+    /// Keep a copy of one of the design's materials in the library on this
+    /// machine, in place of any entry of the same name.
+    SaveMaterialToLibrary { id: MaterialId },
+    /// Copy a library entry into the design. New panels are then drawn in it.
+    AddMaterialFromLibrary { name: String },
+    RemoveMaterialFromLibrary { name: String },
     /// Remove several panels as one undo step.
     DeletePanels { ids: Vec<PanelId> },
     RenamePanel { id: PanelId, name: String },
@@ -228,6 +258,7 @@ pub enum Request {
 pub struct App {
     design: History,
     license: LicenseStore,
+    library: MaterialLibrary,
     today: fn() -> Date,
     released: Date,
 }
@@ -239,6 +270,8 @@ pub struct AppSnapshot {
     #[serde(flatten)]
     pub design: Snapshot,
     pub license: Standing,
+    /// The materials kept on this machine, for any design to copy.
+    pub library: Vec<LibraryEntry>,
 }
 
 impl App {
@@ -247,16 +280,30 @@ impl App {
     pub fn start() -> Self {
         let folder = crate::license::data_folder();
         let license = LicenseStore::open(folder.as_deref(), crate::license::PUBLIC_KEYS, Date::today());
-        App::with(license, Date::today, crate::license::release_date())
+        let mut app = App::with(license, Date::today, crate::license::release_date());
+        app.library = MaterialLibrary::open(folder.as_deref());
+        app
     }
 
-    /// Start with a given license record, clock and release date.
+    /// Start with a given license record, clock and release date, and a
+    /// materials library that is not saved anywhere.
     pub fn with(license: LicenseStore, today: fn() -> Date, released: Date) -> Self {
-        App { design: new_design(), license, today, released }
+        App { design: new_design(), license, library: MaterialLibrary::in_memory(), today, released }
+    }
+
+    /// Use this materials library in place of the one the app started with.
+    pub fn with_library(mut self, library: MaterialLibrary) -> Self {
+        self.library = library;
+        self
     }
 
     pub fn snapshot(&self) -> AppSnapshot {
-        AppSnapshot { design: self.design.snapshot(), license: self.standing() }
+        self.around(self.design.snapshot())
+    }
+
+    /// A design's snapshot with what the app itself knows.
+    fn around(&self, design: Snapshot) -> AppSnapshot {
+        AppSnapshot { design, license: self.standing(), library: self.library.entries().to_vec() }
     }
 
     fn standing(&self) -> Standing {
@@ -271,13 +318,22 @@ impl App {
                 self.license.enter(&key).map_err(|problem| problem.to_string())?;
             }
             Request::RemoveLicense => self.license.remove(),
+            Request::SaveMaterialToLibrary { id } => {
+                let material = self.design.document().material(id).ok_or_else(|| SessionError::NoSuchMaterial.to_string())?;
+                self.library.keep(LibraryEntry::of(material))?;
+            }
+            Request::AddMaterialFromLibrary { name } => {
+                let entry = self.library.entry(&name).ok_or_else(|| format!("The library has no material called {name}"))?.clone();
+                self.design.add_material(&entry).map_err(|problem| problem.to_string())?;
+            }
+            Request::RemoveMaterialFromLibrary { name } => self.library.remove(&name)?,
             Request::Export { .. } if !self.standing().may_export() => {
                 return Err("The trial has ended. Enter a license to export".to_owned());
             }
             design_request => {
                 // The design's own answer may carry what a move snapped to.
                 let design = self.design.request(design_request)?;
-                return Ok(AppSnapshot { design, license: self.standing() });
+                return Ok(self.around(design));
             }
         }
         Ok(self.snapshot())
@@ -315,6 +371,8 @@ pub struct Snapshot {
     pub redo: Option<String>,
     pub display_units: DisplayUnits,
     pub materials: Vec<Material>,
+    /// The material new panels are drawn in.
+    pub drawing_material: Option<MaterialId>,
     pub scene: Scene,
     /// The parts as they will be cut, laid out on sheets.
     pub flat: Flat,
@@ -385,6 +443,11 @@ impl History {
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
+            Request::AddMaterial { like } => self.add_material_like(like).map(|_| ()),
+            Request::RenameMaterial { id, name } => self.rename_material(id, &name),
+            Request::DeleteMaterial { id } => self.delete_material(id),
+            Request::UseMaterial { id } => self.use_material(id),
+            Request::SetPanelsMaterial { ids, material } => self.set_panels_material(&ids, material),
             Request::DeletePanels { ids } => self.delete_panels(&ids),
             Request::RenamePanel { id, name } => self.rename_panel(id, &name),
             Request::MovePanels { ids, by, snap, in_drag } => {
@@ -421,7 +484,11 @@ impl History {
             }
             Request::CopyPanel { id } => self.copy_panel(id).map(|_| ()),
             // These belong to the app, not to a design; `App::request` answers them.
-            Request::EnterLicense { .. } | Request::RemoveLicense => Err(SessionError::NotADesignRequest),
+            Request::EnterLicense { .. }
+            | Request::RemoveLicense
+            | Request::SaveMaterialToLibrary { .. }
+            | Request::AddMaterialFromLibrary { .. }
+            | Request::RemoveMaterialFromLibrary { .. } => Err(SessionError::NotADesignRequest),
             Request::EndStroke => {
                 self.end_stroke();
                 Ok(())
@@ -446,6 +513,7 @@ impl History {
             redo: self.next_redo().map(str::to_owned),
             display_units: document.display_units,
             materials: document.materials.clone(),
+            drawing_material: self.drawing_material().map(|m| m.id),
             scene: scene_of(document, &built),
             flat: flat_of(document, &built),
             snaps: Vec::new(),
@@ -468,6 +536,113 @@ impl History {
         let changed = Material { thickness, kerf, ..current.clone() };
         // A new thickness moves every wall that stands on a floor of this material.
         self.commit(label, None, Edit::Replace(Item::Material(changed)))
+    }
+
+    /// A name no material in the design has yet: `base` itself, or `base`
+    /// with the lowest free number after it.
+    fn fresh_material_name(&self, base: &str) -> String {
+        let taken = |name: &str| self.document().materials.iter().any(|m| m.name == name);
+        if !taken(base) {
+            return base.to_owned();
+        }
+        // "Birch ply 2" is copied as "Birch ply 3", not "Birch ply 2 2".
+        let stem = match base.rsplit_once(' ') {
+            Some((stem, number)) if !stem.is_empty() && number.parse::<u32>().is_ok() => stem,
+            _ => base,
+        };
+        (2..).map(|n| format!("{stem} {n}")).find(|name| !taken(name)).expect("some number is free")
+    }
+
+    /// Add a material with these numbers to the design, under a name no other
+    /// material has, and draw new panels in it.
+    pub fn add_material(&mut self, entry: &LibraryEntry) -> Result<MaterialId, SessionError> {
+        let material = Material {
+            id: MaterialId(self.allocate_id()),
+            name: self.fresh_material_name(entry.name.trim()),
+            thickness: entry.thickness,
+            kerf: entry.kerf,
+            sheet: entry.sheet,
+            grain: entry.grain,
+            joint_clearance: entry.joint_clearance,
+        };
+        let id = material.id;
+        self.apply("Add material", Edit::add(Item::Material(material)))?;
+        self.draw_in(id);
+        Ok(id)
+    }
+
+    /// Add a copy of one of the design's materials, or of the one being drawn in.
+    pub fn add_material_like(&mut self, like: Option<MaterialId>) -> Result<MaterialId, SessionError> {
+        let like = match like {
+            Some(id) => self.document().material(id).ok_or(SessionError::NoSuchMaterial)?,
+            None => self.drawing_material().ok_or(SessionError::NoMaterial)?,
+        };
+        self.add_material(&LibraryEntry::of(like))
+    }
+
+    pub fn rename_material(&mut self, id: MaterialId, name: &str) -> Result<(), SessionError> {
+        let material = self.document().material(id).ok_or(SessionError::NoSuchMaterial)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(SessionError::MaterialNeedsName);
+        }
+        if material.name == name {
+            return Ok(());
+        }
+        // Sheets of parts are told apart by their material's name.
+        if self.document().materials.iter().any(|other| other.id != id && other.name == name) {
+            return Err(SessionError::MaterialNameTaken(name.to_owned()));
+        }
+        let renamed = Material { name: name.to_owned(), ..material.clone() };
+        Ok(self.apply("Rename material", Edit::Replace(Item::Material(renamed)))?)
+    }
+
+    /// Take a material out of the design, unless a panel is cut from it or it
+    /// is the only one.
+    pub fn delete_material(&mut self, id: MaterialId) -> Result<(), SessionError> {
+        let document = self.document();
+        let material = document.material(id).ok_or(SessionError::NoSuchMaterial)?;
+        let users: Vec<&str> = document.panels.iter().filter(|p| p.material == id).map(|p| p.name.as_str()).collect();
+        match users[..] {
+            [] => {}
+            [only] => return Err(SessionError::MaterialInUse(material.name.clone(), only.to_owned(), "it")),
+            [first, ..] => {
+                let who = format!("{first} and {} more", users.len() - 1);
+                return Err(SessionError::MaterialInUse(material.name.clone(), who, "them"));
+            }
+        }
+        if document.materials.len() == 1 {
+            return Err(SessionError::LastMaterial);
+        }
+        Ok(self.apply("Delete material", Edit::Remove(ItemId::Material(id)))?)
+    }
+
+    /// Draw new panels in this material.
+    pub fn use_material(&mut self, id: MaterialId) -> Result<(), SessionError> {
+        self.document().material(id).ok_or(SessionError::NoSuchMaterial)?;
+        self.draw_in(id);
+        Ok(())
+    }
+
+    /// Cut these panels from another of the design's materials, as one undo
+    /// step. Each thickens from the face it was drawn on; walls that stand on
+    /// a floor, and dividers, then settle against what holds them.
+    pub fn set_panels_material(&mut self, ids: &[PanelId], material: MaterialId) -> Result<(), SessionError> {
+        let document = self.document();
+        document.material(material).ok_or(SessionError::NoSuchMaterial)?;
+        let mut changed: Vec<PanelId> = Vec::new();
+        let mut edits = Vec::new();
+        for &id in ids {
+            let panel = document.panel(id).ok_or(SessionError::NoSuchPanel)?;
+            if panel.material != material && !changed.contains(&id) {
+                changed.push(id);
+                edits.push(Edit::Replace(Item::Panel(Panel { material, ..panel.clone() })));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        Ok(self.commit("Change material", None, Edit::Group(edits))?)
     }
 
     /// Start drawing a rectangular panel on the ground, with `a` and `b` at
@@ -515,7 +690,7 @@ impl History {
         if !plane.is_sound() {
             return Err(SessionError::BadPlane);
         }
-        let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?.id;
+        let material = self.drawing_material().ok_or(SessionError::NoMaterial)?.id;
 
         let sketch_id = SketchId(self.allocate_id());
         let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
@@ -544,12 +719,12 @@ impl History {
         Ok(id)
     }
 
-    /// Start drawing an open box of the first material: a floor and four
+    /// Start drawing an open box of the material being drawn in: a floor and four
     /// walls as five ordinary panels, butt-jointed. Returns them in the order
     /// floor, front wall, back wall, left wall, right wall. This begins a drag:
     /// [`History::set_box`] with `in_drag` set folds into the same undo step.
     pub fn add_box(&mut self, shape: BoxShape) -> Result<[PanelId; 5], SessionError> {
-        let material = self.document().materials.first().ok_or(SessionError::NoMaterial)?;
+        let material = self.drawing_material().ok_or(SessionError::NoMaterial)?;
         let (material, thickness) = (material.id, material.thickness);
         let parts = crate::boxes::parts(&shape, thickness)?;
         // The first box's panels are plainly named; later boxes are numbered.
@@ -2464,6 +2639,112 @@ mod tests {
             "against the box's right side"
         );
         assert_eq!(s.snaps[0].alignment, Alignment::Touching);
+    }
+
+    #[test]
+    fn materials_are_added_renamed_and_deleted_and_new_panels_use_the_one_picked() {
+        let mut h = new_design();
+        let birch = h.document().materials[0].id;
+        h.add_panel([0.0, 0.0], [50.0, 50.0]).unwrap();
+        h.end_stroke();
+
+        // A new material starts as a copy of the one being drawn in, and is drawn in next.
+        let copy = h.add_material_like(None).unwrap();
+        assert_eq!(h.document().material(copy).unwrap().name, "Birch ply 2");
+        assert_eq!(h.snapshot().drawing_material, Some(copy));
+        assert_eq!(h.add_material_like(Some(copy)).map(|id| h.document().material(id).unwrap().name.clone()).unwrap(), "Birch ply 3");
+        h.use_material(copy).unwrap();
+        let lid = h.add_panel([60.0, 0.0], [90.0, 50.0]).unwrap();
+        h.end_stroke();
+        assert_eq!(h.document().panel(lid).unwrap().material, copy);
+
+        h.rename_material(copy, " MDF ").unwrap();
+        assert_eq!(h.next_undo(), Some("Rename material"));
+        assert_eq!(named(&h, "Panel 2").material, "MDF");
+        assert_eq!(h.rename_material(copy, "Birch ply").unwrap_err().to_string(), "Another material is already called Birch ply");
+        assert_eq!(h.rename_material(copy, "  ").unwrap_err().to_string(), "A material needs a name");
+
+        // A material with panels cut from it stays; so does the last one.
+        assert_eq!(h.delete_material(copy).unwrap_err().to_string(), "MDF is still used by Panel 2. Give it another material first");
+        h.set_panels_material(&[lid], birch).unwrap();
+        assert_eq!(h.delete_material(birch).unwrap_err().to_string(), "Birch ply is still used by Panel 1 and 1 more. Give them another material first");
+        h.delete_material(copy).unwrap();
+        assert_eq!(h.snapshot().drawing_material, Some(birch), "with the picked one gone, the first is drawn in");
+        let third = h.document().materials[1].id;
+        h.delete_material(third).unwrap();
+        h.set_panels_material(&[], birch).unwrap();
+        let mut empty = new_design();
+        let only = empty.document().materials[0].id;
+        assert_eq!(empty.delete_material(only).unwrap_err().to_string(), "A design needs at least one material");
+        assert!(matches!(empty.use_material(MaterialId(999)), Err(SessionError::NoSuchMaterial)));
+    }
+
+    #[test]
+    fn panels_change_material_as_one_step_and_what_stands_on_them_follows() {
+        let (mut h, ids) = held_box();
+        let before = h.undo_labels().count();
+        let mut thick = crate::library::LibraryEntry::of(&h.document().materials[0]);
+        (thick.name, thick.thickness) = ("MDF".into(), 6.0);
+        let mdf = h.add_material(&thick).unwrap();
+        let space = |h: &History, id: PanelId| crate::joints::space_of(h.document(), id).unwrap();
+
+        // A thicker floor grows upward from the ground, and its walls stand on top of it.
+        h.set_panels_material(&[ids[0], ids[0]], mdf).unwrap();
+        assert_eq!(h.next_undo(), Some("Change material"));
+        assert_eq!(h.undo_labels().count(), before + 2, "adding the material, then one step for the change");
+        assert_eq!((space(&h, ids[0]).0[2], space(&h, ids[0]).1[2]), (0.0, 6.0));
+        assert!(ids[1..].iter().all(|&wall| space(&h, wall).0[2] == 6.0));
+
+        // Thicker front and back walls grow inward, and the side walls fit between them.
+        let outside = (space(&h, ids[1]).0[1], space(&h, ids[2]).1[1]);
+        h.set_panels_material(&ids[1..3], mdf).unwrap();
+        assert_eq!((space(&h, ids[1]).0[1], space(&h, ids[2]).1[1]), outside, "the box's outside holds");
+        assert_eq!(space(&h, ids[3]).0[1], outside.0 + 6.0);
+        assert_eq!(space(&h, ids[3]).1[1], outside.1 - 6.0);
+        assert!(h.snapshot().scene.joints.iter().all(|j| j.problem.is_none()));
+        // Each material's parts are laid out on its own sheets.
+        let flat = h.snapshot().flat;
+        let on = |name: &str| flat.sheets.iter().filter(|s| s.material == name).map(|s| s.parts.len()).sum::<usize>();
+        assert_eq!((on("MDF"), on("Birch ply")), (3, 2));
+
+        h.undo().unwrap();
+        assert_eq!(space(&h, ids[3]).0[1], outside.0 + 3.0);
+        assert!(matches!(h.set_panels_material(&[PanelId(999)], mdf), Err(SessionError::NoSuchPanel)));
+        assert!(matches!(h.set_panels_material(&ids, MaterialId(999)), Err(SessionError::NoSuchMaterial)));
+    }
+
+    #[test]
+    fn a_material_kept_in_the_library_can_be_copied_into_another_design() {
+        let seller = crate::license::testing::Seller::new();
+        let mut app = app_first_run_on("2026-11-28", &seller);
+        let s = app.request(Request::Snapshot).unwrap();
+        assert!(s.library.is_empty());
+        let birch = s.design.materials[0].id;
+        app.request(Request::SetMaterialNumbers { id: birch, thickness: 2.8, kerf: 0.12 }).unwrap();
+        let s = app.request(Request::SaveMaterialToLibrary { id: birch }).unwrap();
+        assert_eq!(s.library.len(), 1);
+        assert_eq!((s.library[0].name.as_str(), s.library[0].thickness, s.library[0].kerf), ("Birch ply", 2.8, 0.12));
+        assert!(!s.design.modified || s.design.undo.as_deref() == Some("Change material"), "keeping a copy does not change the design");
+
+        // A new design starts with its own Birch ply, so the library's comes in under a free name.
+        app.request(Request::New).unwrap();
+        let s = app.request(Request::AddMaterialFromLibrary { name: "Birch ply".into() }).unwrap();
+        let added = s.design.materials.last().unwrap();
+        assert_eq!((added.name.as_str(), added.thickness), ("Birch ply 2", 2.8));
+        assert_eq!(s.design.drawing_material, Some(added.id));
+        assert_eq!(s.design.undo.as_deref(), Some("Add material"));
+
+        // Re-measuring the design's copy leaves the library's alone until it is saved again.
+        let s = app.request(Request::SetMaterialNumbers { id: added.id, thickness: 3.1, kerf: 0.12 }).unwrap();
+        assert_eq!(s.library[0].thickness, 2.8);
+        assert_eq!(
+            app.request(Request::AddMaterialFromLibrary { name: "Oak".into() }).unwrap_err(),
+            "The library has no material called Oak"
+        );
+        let s = app.request(Request::RemoveMaterialFromLibrary { name: "Birch ply".into() }).unwrap();
+        assert!(s.library.is_empty());
+        assert_eq!(s.design.materials.len(), 2, "the design keeps its copy");
+        assert_eq!(serde_json::to_value(&s).unwrap()["library"], serde_json::json!([]));
     }
 
     #[test]

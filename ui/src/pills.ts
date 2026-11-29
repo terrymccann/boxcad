@@ -127,7 +127,7 @@ export class Pills {
       this.sizes.replaceChildren(...(panels.length ? [entry("Panels", String(panels.length))] : []));
     }
     this.sizes.hidden = !panels.length;
-    const material = snapshot.materials[0];
+    const material = snapshot.materials.find((m) => m.id === snapshot.drawing_material) ?? snapshot.materials[0];
     this.material.hidden = !material;
     if (material) {
       this.material.innerHTML = icon("chevron", 16);

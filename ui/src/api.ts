@@ -13,6 +13,7 @@ export interface PanelView {
   id: number;
   name: string;
   material: string;
+  material_id: number;
   thickness: number;
   /** A point on the face the thickness grows from. */
   origin: Vec3;
@@ -92,6 +93,9 @@ export interface Material {
   joint_clearance: number;
 }
 
+/** A material kept in the library on this machine: a design's material without its place in a design. */
+export type LibraryEntry = Omit<Material, "id">;
+
 /** One part as it will be cut, on its sheet. */
 export interface FlatPart {
   panel: number;
@@ -141,12 +145,16 @@ export interface Snapshot {
   redo: string | null;
   display_units: Units;
   materials: Material[];
+  /** The material new panels are drawn in. */
+  drawing_material: number | null;
   scene: Scene;
   /** The parts as they will be cut, with anything to know before cutting. */
   flat: { sheets: FlatSheet[]; warnings: string[] };
   /** What the move just asked for snapped to, if anything. */
   snaps: Snap[];
   license: LicenseStanding;
+  /** The materials kept on this machine, for any design to copy. */
+  library: LibraryEntry[];
 }
 
 /** False when the interface is open in a plain browser instead of the app. */
@@ -188,6 +196,20 @@ export const api = {
   /** The size of the sheets a material comes in, in millimeters. */
   setMaterialSheet: (id: number, width: number, length: number) =>
     ask("set_material_sheet", { id, width, length }),
+  /** Add a copy of a material to the design. New panels are then drawn in it. */
+  addMaterial: (like: number) => ask("add_material", { like }),
+  renameMaterial: (id: number, name: string) => ask("rename_material", { id, name }),
+  /** Refused while a panel is cut from it. */
+  deleteMaterial: (id: number) => ask("delete_material", { id }),
+  /** Draw new panels in this material. */
+  useMaterial: (id: number) => ask("use_material", { id }),
+  /** Cut these panels from another of the design's materials, as one undo step. */
+  setPanelsMaterial: (ids: number[], material: number) => ask("set_panels_material", { ids, material }),
+  /** Keep a copy of a material in the library on this machine. */
+  saveMaterialToLibrary: (id: number) => ask("save_material_to_library", { id }),
+  /** Copy a library entry into the design. */
+  addMaterialFromLibrary: (name: string) => ask("add_material_from_library", { name }),
+  removeMaterialFromLibrary: (name: string) => ask("remove_material_from_library", { name }),
   /** The extra room cut into a material's slots and notches, in millimeters. */
   setMaterialClearance: (id: number, clearance: number) => ask("set_material_clearance", { id, clearance }),
   /**

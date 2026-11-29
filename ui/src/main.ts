@@ -60,11 +60,11 @@ function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   pills.update(snapshot, selected, selection.length);
   partsCard.update(snapshot, selection, hiddenPanels);
   materialCard.update(snapshot);
-  if (selected !== null) {
+  if (selection.length && !toolHasCard) {
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
   }
-  panelCard.update(snapshot, toolHasCard ? null : selected, { focus: focusPanel });
+  panelCard.update(snapshot, toolHasCard ? [] : selection, { focus: focusPanel });
   showJoint(snapshot);
   pills.setMaterialOpen(materialCard.open);
   flatCard.update(snapshot);
@@ -406,6 +406,16 @@ const partsCard = new PartsCard(workspace, {
 });
 pills.setFlatPartsOpen(flatCard.open);
 const materialCard = new MaterialCard(workspace, {
+  use: (id) => change(api.useMaterial(id)),
+  add: (like) => change(api.addMaterial(like)),
+  rename: (id, name) => change(api.renameMaterial(id, name)),
+  delete: (id) => change(api.deleteMaterial(id)),
+  saveToLibrary: async (id) => {
+    await change(api.saveMaterialToLibrary(id));
+    confirmDone("Saved to the library");
+  },
+  addFromLibrary: (name) => change(api.addMaterialFromLibrary(name)),
+  removeFromLibrary: (name) => change(api.removeMaterialFromLibrary(name)),
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
   setClearance: (id, clearance) => change(api.setMaterialClearance(id, clearance)),
   setSheet: (id, width, length) => change(api.setMaterialSheet(id, width, length)),
@@ -472,10 +482,10 @@ const jointCard = new JointCard(workspace, {
 const panelCard = new PanelCard(workspace, {
   setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
   setDividerPlace: (id, distance, keepShare) => change(api.setDividerPlace(id, distance, keepShare)),
-  delete: (id) => change(api.deletePanel(id)),
+  setMaterial: (ids, material) => change(api.setPanelsMaterial(ids, material)),
+  delete: (ids) => change(ids.length === 1 ? api.deletePanel(ids[0]) : api.deletePanels(ids)),
   closed: () => {
-    // The card also closes when a second panel is selected; that is not a reason to drop the selection.
-    if (selected !== null && !toolHasCard) select(null);
+    if (selection.length && !toolHasCard) select(null);
   },
 });
 

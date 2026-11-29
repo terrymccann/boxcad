@@ -24,6 +24,43 @@ export function numberField(label: string) {
   return { row, input, unit, label: name };
 }
 
+/** A labelled box for typing a name. */
+export function textField(label: string) {
+  const field = numberField(label);
+  field.row.classList.add("wide");
+  field.input.inputMode = "text";
+  field.unit.remove();
+  return { row: field.row, input: field.input };
+}
+
+/** A labelled list to pick one thing from. */
+export function selectField(label: string) {
+  const row = document.createElement("label");
+  row.className = "field wide";
+  const name = document.createElement("span");
+  name.className = "field-label";
+  name.textContent = label;
+  const box = document.createElement("span");
+  box.className = "field-box picker";
+  const select = document.createElement("select");
+  box.append(select);
+  box.insertAdjacentHTML("beforeend", icon("chevron", 16));
+  row.append(name, box);
+  return { row, select };
+}
+
+/** Fill a list with these choices and show which is picked. With nothing picked, it shows `none`. */
+export function setChoices(select: HTMLSelectElement, choices: { value: string; label: string }[], picked: string | null, none = "") {
+  const options = choices.map(({ value, label }) => new Option(label, value));
+  if (picked === null) {
+    const blank = new Option(none, "");
+    blank.disabled = true;
+    options.unshift(blank);
+  }
+  select.replaceChildren(...options);
+  select.value = picked ?? "";
+}
+
 /** A label with a value that cannot be edited here. */
 export function staticField(label: string) {
   const row = document.createElement("div");
@@ -104,10 +141,16 @@ export class CardFrame {
     return true;
   }
 
+  /** Keep the card inside the window after its height has changed. */
+  settle() {
+    if (this.open) this.floating.settle();
+  }
+
   /** Show why a change was refused, or clear it. */
   fail(message: unknown) {
     this.problem.textContent = message ? String(message) : "";
     this.problem.hidden = !message;
+    this.settle();
   }
 
   /** Make a change, showing the reason in the card if it is refused. */

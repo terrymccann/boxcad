@@ -962,3 +962,150 @@ input {
   color: var(--text);
   font: inherit;
 }
+
+/* ---- Materials ---------------------------------------------------------- */
+
+/* A field whose box holds a name or a list, and so takes the room it can. */
+.field.wide .field-box {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  max-width: 158px;
+}
+
+.field.wide .field-box input {
+  text-align: left;
+}
+
+.field-box.picker {
+  position: relative;
+  height: 38px;
+  padding: 0;
+}
+
+.field-box.picker select {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 26px 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+}
+
+.field-box.picker svg {
+  position: absolute;
+  right: 7px;
+  transform: rotate(180deg);
+  color: var(--label);
+  pointer-events: none;
+}
+
+.material-card {
+  width: 268px;
+}
+
+/* Tall enough to need its own scrolling in a short window. */
+.material-card > div:not(.grip):not(.card-header):not(.note) {
+  max-height: calc(100vh - 380px);
+  min-height: 200px;
+  overflow-y: auto;
+  margin: 0 -6px;
+  padding: 0 6px;
+}
+
+.card-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.library {
+  margin-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.library summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.library summary::-webkit-details-marker {
+  display: none;
+}
+
+.library summary::after {
+  content: "Show";
+  margin-left: auto;
+  color: var(--active-text);
+}
+
+.library[open] summary::after {
+  content: "Hide";
+}
+
+.library .card-caption {
+  margin-top: 0;
+}
+
+.library-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.library-entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+}
+
+.library-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.library-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-button {
+  height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--active-text);
+  font-weight: 600;
+}
+
+.library-button.danger {
+  color: var(--problem-text);
+}
+
+.library-button.icon {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--label);
+}
+
+.library-button:active {
+  background: var(--track);
+}
