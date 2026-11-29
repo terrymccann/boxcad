@@ -1,7 +1,7 @@
 //! The project file: versioned JSON that describes the design and nothing else.
 //!
 //! ```json
-//! { "format": "boxcad-project", "version": 2, "app_version": "0.1.0", "document": { } }
+//! { "format": "boxcad-project", "version": 3, "app_version": "0.1.0", "document": { } }
 //! ```
 //!
 //! `version` counts changes to the file's layout, not app releases. A file with
@@ -16,7 +16,7 @@ use std::path::Path;
 /// Marks a JSON file as a Box CAD project.
 pub const FORMAT: &str = "boxcad-project";
 /// The layout version this app writes.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 /// The file extension for projects, without the dot.
 pub const EXTENSION: &str = "boxcad";
 
@@ -87,6 +87,9 @@ fn migrate(mut document: Value, from: u64) -> Value {
             }
         }
     }
+    // Version 3 adds the joints the user has chosen and each material's joint
+    // clearance. An older file has neither, and reads as none chosen and no
+    // clearance, so there is nothing to convert.
     document
 }
 

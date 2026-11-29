@@ -5,15 +5,16 @@
 use crate::boxes::{BoxError, BoxShape, FloorFit};
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::export::Format;
-use crate::flat::{Flat, flat};
+use crate::flat::{Flat, flat, flat_of};
 use crate::history::History;
-use crate::id::{EntityId, MaterialId, PanelId, SketchId};
+use crate::id::{EntityId, JointId, MaterialId, PanelId, SketchId};
 use crate::license::{Date, LicenseStore, Standing};
 use crate::model::{
-    DisplayUnits, Document, Grain, Material, Panel, Plane, SheetSize, Sketch, ThicknessSide,
+    DisplayUnits, Document, Grain, Joint, JointEnd, JointKind, Material, Panel, Plane, SheetSize, Sketch,
+    ThicknessSide,
 };
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
-use crate::scene::{Scene, scene};
+use crate::scene::{Scene, scene_of};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -47,6 +48,8 @@ pub enum SessionError {
     Box(#[from] BoxError),
     #[error("That box no longer exists")]
     NoSuchBox,
+    #[error("Those two panels do not meet")]
+    NoSuchJoint,
 }
 
 /// Something the interface asks of the open design. This is the whole of what
@@ -69,6 +72,19 @@ pub enum Request {
     Redo,
     /// Thickness and kerf in millimeters.
     SetMaterialNumbers { id: MaterialId, thickness: f64, kerf: f64 },
+    /// The extra room cut into a material's slots and notches, in millimeters.
+    SetMaterialClearance { id: MaterialId, clearance: f64 },
+    /// Choose how two panels that meet are joined. Without a finger width or
+    /// count, the app chooses them.
+    SetJoint {
+        a: PanelId,
+        b: PanelId,
+        kind: JointKind,
+        #[serde(default)]
+        finger_width: Option<f64>,
+        #[serde(default)]
+        finger_count: Option<u32>,
+    },
     /// The size of the sheets a material comes in, in millimeters.
     SetMaterialSheet { id: MaterialId, width: f64, length: f64 },
     SetDisplayUnits { units: DisplayUnits },
@@ -188,6 +204,7 @@ pub fn new_design() -> History {
         kerf: 0.15,
         sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
+        joint_clearance: 0.0,
     };
     document.apply(Edit::add(Item::Material(birch))).expect("the starting material is valid");
     History::new(document)
@@ -245,6 +262,12 @@ impl History {
             Request::SetMaterialNumbers { id, thickness, kerf } => {
                 self.set_material_numbers(id, thickness, kerf).map_err(Into::into)
             }
+            Request::SetMaterialClearance { id, clearance } => {
+                self.set_material_clearance(id, clearance).map_err(Into::into)
+            }
+            Request::SetJoint { a, b, kind, finger_width, finger_count } => {
+                self.set_joint(a, b, kind, finger_width, finger_count)
+            }
             Request::SetMaterialSheet { id, width, length } => {
                 self.set_material_sheet(id, width, length).map_err(Into::into)
             }
@@ -276,6 +299,7 @@ impl History {
 
     pub fn snapshot(&self) -> Snapshot {
         let document = self.document();
+        let built = crate::joints::build(document);
         let file_name = self.file().and_then(|f| f.file_stem()).map(|n| n.to_string_lossy().into_owned());
         Snapshot {
             name: file_name.unwrap_or_else(|| document.name.clone()),
@@ -285,8 +309,8 @@ impl History {
             redo: self.next_redo().map(str::to_owned),
             display_units: document.display_units,
             materials: document.materials.clone(),
-            scene: scene(document),
-            flat: flat(document),
+            scene: scene_of(document, &built),
+            flat: flat_of(document, &built),
         }
     }
 
@@ -497,11 +521,61 @@ impl History {
         Ok(())
     }
 
-    /// Remove a panel, and its outline if nothing else uses it.
+    /// Set the extra room cut into a material's slots and notches, in millimeters.
+    pub fn set_material_clearance(&mut self, id: MaterialId, clearance: f64) -> Result<(), EditError> {
+        let Some(current) = self.document().material(id) else {
+            return Err(EditError::NotFound(ItemId::Material(id)));
+        };
+        if current.joint_clearance == clearance {
+            return Ok(());
+        }
+        let changed = Material { joint_clearance: clearance, ..current.clone() };
+        self.apply("Change joint clearance", Edit::Replace(Item::Material(changed)))
+    }
+
+    /// Choose how two panels that meet are joined: the kind of joint and,
+    /// for fingers, a width to aim for or an exact count. `None` leaves either
+    /// to the app. The choice is kept in the design and follows the panels.
+    pub fn set_joint(
+        &mut self,
+        a: PanelId,
+        b: PanelId,
+        kind: JointKind,
+        finger_width: Option<f64>,
+        finger_count: Option<u32>,
+    ) -> Result<(), SessionError> {
+        let document = self.document();
+        let built = crate::joints::build(document);
+        let met = built
+            .joints
+            .iter()
+            .find(|j| (j.panels == [a, b]) || (j.panels == [b, a]))
+            .ok_or(SessionError::NoSuchJoint)?;
+        let ends = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
+        let edit = match document.joint_between(a, b) {
+            Some(old) => {
+                let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count };
+                if &new == old {
+                    return Ok(());
+                }
+                Edit::Replace(Item::Joint(new))
+            }
+            None => {
+                let id = JointId(self.allocate_id());
+                Edit::add(Item::Joint(Joint { id, a: ends[0], b: ends[1], kind, finger_width, finger_count }))
+            }
+        };
+        Ok(self.apply("Change joint", edit)?)
+    }
+
+    /// Remove a panel, its outline if nothing else uses it, and anything
+    /// chosen for its joints.
     pub fn delete_panel(&mut self, id: PanelId) -> Result<(), SessionError> {
         let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
         let sketch = panel.sketch;
-        let mut edits = vec![Edit::Remove(ItemId::Panel(id))];
+        let joints = self.document().joints.iter().filter(|j| j.a.panel == id || j.b.panel == id);
+        let mut edits: Vec<Edit> = joints.map(|j| Edit::Remove(ItemId::Joint(j.id))).collect();
+        edits.push(Edit::Remove(ItemId::Panel(id)));
         if !self.document().panels.iter().any(|p| p.id != id && p.sketch == sketch) {
             edits.push(Edit::Remove(ItemId::Sketch(sketch)));
         }

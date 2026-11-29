@@ -4,13 +4,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { askAboutChanges, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
 import { BoxToolCard } from "./box-tool-card";
 import { FlatCard } from "./flat-card";
+import { JointCard } from "./joint-card";
 import { LicenseCard, standingInBrief } from "./license-card";
 import { MaterialCard } from "./material-card";
 import { PanelCard } from "./panel-card";
 import { PanelToolCard } from "./panel-tool-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { BoxTool, PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
+import { BoxTool, JointTool, PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { Viewport, type ViewTool } from "./viewport";
@@ -23,6 +24,8 @@ viewport.onCameraChange((camera) => cube.update(camera));
 /** The design as last shown, and what is selected in it. */
 let current: Snapshot | null = null;
 let selected: number | null = null;
+/** The joint picked with the Joint tool, by its two panels. */
+let pickedJoint: [number, number] | null = null;
 
 // ---- Showing the design ------------------------------------------------------
 
@@ -40,6 +43,7 @@ function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
     licenseCard.setOpen(false);
   }
   panelCard.update(snapshot, selected, { focus: focusPanel });
+  showJoint(snapshot);
   pills.setMaterialOpen(materialCard.open);
   flatCard.update(snapshot);
   licenseCard.update(snapshot.license);
@@ -50,6 +54,24 @@ function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
 /** Wait for the core to make a change, then show the result. A refusal is passed on. */
 async function change(request: Promise<Snapshot>) {
   show(await request);
+}
+
+/** Show the picked joint in its card and in the view, if it is still there. */
+function showJoint(snapshot: Snapshot) {
+  const joint = pickedJoint && snapshot.scene.joints.find((j) => j.panels[0] === pickedJoint![0] && j.panels[1] === pickedJoint![1]);
+  if (!joint) pickedJoint = null;
+  jointCard.update(joint || null, snapshot.display_units);
+  viewport.showJoints(viewport.usingTool(jointTool), pickedJoint);
+}
+
+function pickJoint(panels: [number, number] | null) {
+  pickedJoint = panels;
+  if (panels) {
+    materialCard.setOpen(false);
+    licenseCard.setOpen(false);
+    pills.setMaterialOpen(false);
+  }
+  if (current) showJoint(current);
 }
 
 function select(panel: number | null, focusPanel = false) {
@@ -120,7 +142,11 @@ boxTool.onChange = (shape) => {
   if (viewport.usingTool(boxTool)) hint.textContent = boxHint();
 };
 
+const jointTool = new JointTool(toolHost);
+jointTool.onPick = pickJoint;
+
 const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
+  joint: { tool: jointTool, hint: () => "Click a joint to change it" },
   box: { tool: boxTool, hint: boxHint },
   panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
   "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
@@ -143,6 +169,10 @@ function useTool(id: string | null) {
     licenseCard.setOpen(false);
     pills.setMaterialOpen(false);
   }
+  // The Joint tool marks every joint; putting it away lets go of the picked one.
+  if (entry?.tool === jointTool) select(null);
+  else pickedJoint = null;
+  if (current) showJoint(current);
   panelToolCard.setOpen(drawingPanel, panelTool.sits);
   boxToolCard.update(boxTool.shape, current?.display_units ?? "mm");
   boxToolCard.setOpen(drawingBox);
@@ -217,6 +247,7 @@ function openLicense() {
   materialCard.setOpen(false);
   panelToolCard.setOpen(false);
   boxToolCard.setOpen(false);
+  pickJoint(null);
   licenseCard.setOpen(true);
 }
 
@@ -253,6 +284,7 @@ const pills = new Pills(workspace, {
       licenseCard.setOpen(false);
       panelToolCard.setOpen(false);
       boxToolCard.setOpen(false);
+      pickJoint(null);
     }
     materialCard.setOpen(open);
     pills.setMaterialOpen(materialCard.open);
@@ -279,6 +311,7 @@ const flatCard = new FlatCard(workspace, (open) => pills.setFlatPartsOpen(open))
 pills.setFlatPartsOpen(flatCard.open);
 const materialCard = new MaterialCard(workspace, {
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
+  setClearance: (id, clearance) => change(api.setMaterialClearance(id, clearance)),
   setSheet: (id, width, length) => change(api.setMaterialSheet(id, width, length)),
   setUnits: (units) => change(api.setDisplayUnits(units)),
   closed: () => pills.setMaterialOpen(false),
@@ -308,6 +341,12 @@ const boxToolCard = new BoxToolCard(workspace, {
   // Closing the card by hand finishes the box and puts the tool away.
   closed: () => {
     if (viewport.usingTool(boxTool)) useTool(null);
+  },
+});
+const jointCard = new JointCard(workspace, {
+  set: (a, b, kind, width, count) => change(api.setJoint(a, b, kind, width, count)),
+  closed: () => {
+    if (pickedJoint) pickJoint(null);
   },
 });
 const panelCard = new PanelCard(workspace, {

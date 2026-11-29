@@ -1,4 +1,4 @@
-//! Identifiers. Every material, sketch, sketch entity, panel and parameter in a
+//! Identifiers. Every material, sketch, sketch entity, panel, joint and parameter in a
 //! document has a number that is unique across the whole document and is never
 //! reused, so a reference stays valid however the thing it names is edited.
 
@@ -39,4 +39,8 @@ id_type!(
 id_type!(
     /// Names a parameter.
     ParameterId
+);
+id_type!(
+    /// Names a joint.
+    JointId
 );

@@ -366,3 +366,25 @@ export class PushPullTool implements ViewTool {
     if (panel) this.host.tag(formatSize(panel.size, units), e);
   }
 }
+
+/** Joints ▸ Joint: click where two panels meet to change how they are joined. */
+export class JointTool implements ViewTool {
+  cursor = "default";
+  /** Told which joint was clicked, by its two panels, or null for a click on none. */
+  onPick: (panels: [number, number] | null) => void = () => {};
+
+  constructor(private host: ToolHost) {}
+
+  /** A press never becomes a drag: the view turns as usual. */
+  down(): boolean {
+    return false;
+  }
+
+  move() {}
+  up() {}
+  cancel() {}
+
+  click(e: PointerEvent) {
+    this.onPick(this.host.viewport.jointAt(e));
+  }
+}

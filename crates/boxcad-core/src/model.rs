@@ -1,7 +1,7 @@
 //! The document: plain data describing a design. It holds what the user drew
 //! and chose, never the cut geometry worked out from it.
 
-use crate::id::{EntityId, MaterialId, PanelId, ParameterId, SketchId};
+use crate::id::{EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -45,7 +45,15 @@ pub struct Material {
     pub sheet: SheetSize,
     #[serde(default)]
     pub grain: Grain,
+    /// Extra room cut into every slot and notch in this material, in
+    /// millimeters, so a joint goes together as tightly or as easily as wanted.
+    /// Zero cuts the two sides to the same size.
+    #[serde(default)]
+    pub joint_clearance: f64,
 }
+
+/// The most a joint clearance may be, either way, in millimeters.
+pub const MOST_CLEARANCE: f64 = 1.0;
 
 /// A flat plane in space that a sketch is drawn on. `x_axis` and `y_axis` are
 /// unit vectors at right angles; the plane's normal is `x_axis` × `y_axis`.
@@ -169,6 +177,56 @@ pub struct Panel {
     pub thickness_side: ThicknessSide,
 }
 
+/// How two panels are joined where they meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointKind {
+    /// Fingers on each panel interleave along the corner.
+    #[default]
+    Finger,
+    /// The edges meet flat, to be glued. Nothing is cut into either panel.
+    Butt,
+}
+
+/// One panel's part in a joint: the panel, and the edge of its outline that
+/// lies along the joint, if one does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JointEnd {
+    pub panel: PanelId,
+    #[serde(default)]
+    pub edge: Option<EntityId>,
+}
+
+/// How the user wants two panels joined. The app works out where panels meet
+/// and how to join them by default; a joint is kept here only once the user
+/// has chosen something for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub id: JointId,
+    pub a: JointEnd,
+    pub b: JointEnd,
+    #[serde(default)]
+    pub kind: JointKind,
+    /// The width to aim for in each finger, in millimeters. `None` leaves it
+    /// to the app.
+    #[serde(default)]
+    pub finger_width: Option<f64>,
+    /// How many fingers the joint has, counting both panels'. It wins over
+    /// `finger_width`. `None` leaves it to the app.
+    #[serde(default)]
+    pub finger_count: Option<u32>,
+}
+
+impl Joint {
+    /// Whether this joins the two panels, whichever way round they are given.
+    pub fn joins(&self, p: PanelId, q: PanelId) -> bool {
+        (self.a.panel == p && self.b.panel == q) || (self.a.panel == q && self.b.panel == p)
+    }
+}
+
+/// The fewest fingers a finger joint can have: one on one panel between two on the other.
+pub const FEWEST_FINGERS: u32 = 3;
+
 /// What kind of number a parameter is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +264,8 @@ pub struct Document {
     #[serde(default)]
     pub panels: Vec<Panel>,
     #[serde(default)]
+    pub joints: Vec<Joint>,
+    #[serde(default)]
     pub parameters: Vec<Parameter>,
     /// The next unused id. It only ever goes up, so ids are never reused.
     pub next_id: u64,
@@ -234,6 +294,16 @@ pub enum ModelError {
     MissingSketch { panel: String, sketch: SketchId },
     #[error("panel \"{panel}\" refers to material {material}, which does not exist")]
     MissingMaterial { panel: String, material: MaterialId },
+    #[error("a joint refers to panel {0}, which does not exist")]
+    JointWithoutPanel(PanelId),
+    #[error("a joint must be between two different panels")]
+    JointWithItself,
+    #[error("two joints are both between panels {0} and {1}")]
+    DuplicateJoint(PanelId, PanelId),
+    #[error("Finger count must be an odd number, 3 or more")]
+    BadFingerCount,
+    #[error("Joint clearance must be between -{MOST_CLEARANCE} and {MOST_CLEARANCE} mm")]
+    BadClearance,
 }
 
 impl Default for Document {
@@ -251,6 +321,7 @@ impl Document {
             materials: Vec::new(),
             sketches: Vec::new(),
             panels: Vec::new(),
+            joints: Vec::new(),
             parameters: Vec::new(),
             next_id: 1,
         }
@@ -274,6 +345,15 @@ impl Document {
 
     pub fn panel(&self, id: PanelId) -> Option<&Panel> {
         self.panels.iter().find(|p| p.id == id)
+    }
+
+    pub fn joint(&self, id: JointId) -> Option<&Joint> {
+        self.joints.iter().find(|j| j.id == id)
+    }
+
+    /// What the user has chosen for the joint between two panels, if anything.
+    pub fn joint_between(&self, p: PanelId, q: PanelId) -> Option<&Joint> {
+        self.joints.iter().find(|j| j.joins(p, q))
     }
 
     pub fn parameter(&self, id: ParameterId) -> Option<&Parameter> {
@@ -301,6 +381,9 @@ impl Document {
             not_negative(m.kerf, || "Material kerf".into())?;
             positive(m.sheet.width, || "Sheet width".into())?;
             positive(m.sheet.length, || "Sheet length".into())?;
+            if !(m.joint_clearance.is_finite() && m.joint_clearance.abs() <= MOST_CLEARANCE) {
+                return Err(ModelError::BadClearance);
+            }
         }
 
         for s in &self.sketches {
@@ -326,6 +409,27 @@ impl Document {
                     panel: p.name.clone(),
                     material: p.material,
                 });
+            }
+        }
+
+        for (i, j) in self.joints.iter().enumerate() {
+            claim(j.id.0)?;
+            for end in [j.a, j.b] {
+                if self.panel(end.panel).is_none() {
+                    return Err(ModelError::JointWithoutPanel(end.panel));
+                }
+            }
+            if j.a.panel == j.b.panel {
+                return Err(ModelError::JointWithItself);
+            }
+            if self.joints[..i].iter().any(|other| other.joins(j.a.panel, j.b.panel)) {
+                return Err(ModelError::DuplicateJoint(j.a.panel, j.b.panel));
+            }
+            if let Some(width) = j.finger_width {
+                positive(width, || "Finger width".into())?;
+            }
+            if j.finger_count.is_some_and(|n| n < FEWEST_FINGERS || n % 2 == 0) {
+                return Err(ModelError::BadFingerCount);
             }
         }
 

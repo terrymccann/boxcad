@@ -54,6 +54,8 @@ export interface ViewTool {
   cancel(): void;
   /** The tool is being put away for another, or for none. */
   leave?(): void;
+  /** A press that was let go without moving, when the tool did not take it. */
+  click?(e: PointerEvent): void;
 }
 
 export class Viewport {
@@ -66,11 +68,15 @@ export class Viewport {
   private shadowCatcher: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial>;
   private panels = new THREE.Group();
   private wood = new THREE.MeshLambertMaterial();
+  /** The cut edges of a panel, which are darker than its faces so that joints can be read. */
+  private endGrain = new THREE.MeshLambertMaterial();
   private woodEdge = new THREE.LineBasicMaterial();
   private highlight = new LineMaterial({ linewidth: 2.5, depthTest: false, transparent: true });
   private hotLine = new LineMaterial({ linewidth: 5, depthTest: false, transparent: true });
   private marks = new THREE.Group();
-  private shown: Scene = { panels: [] };
+  private shown: Scene = { panels: [], joints: [] };
+  private jointsShown = false;
+  private pickedJoint: [number, number] | null = null;
   private selected: number | null = null;
   private hotEdge: EdgeRef | null = null;
   private tool: ViewTool | null = null;
@@ -187,6 +193,37 @@ export class Viewport {
     this.hotEdge = edge;
     this.drawMarks();
     this.draw();
+  }
+
+  /**
+   * Mark every joint so one can be picked, or stop. `picked` is the joint to
+   * mark as the one being changed, by its two panels.
+   */
+  showJoints(on: boolean, picked: [number, number] | null = null) {
+    this.jointsShown = on;
+    this.pickedJoint = picked;
+    this.drawMarks();
+    this.draw();
+  }
+
+  /** The joint whose line is nearest the pointer on screen, if one is within reach, by its two panels. */
+  jointAt(e: PointerEvent): [number, number] | null {
+    const reach = e.pointerType === "touch" ? 28 : 16;
+    const box = this.renderer.domElement.getBoundingClientRect();
+    const pointer = new THREE.Vector2(e.clientX - box.left, e.clientY - box.top);
+    const onScreen = (p: [number, number, number]) => {
+      const v = new THREE.Vector3(...p).project(this.camera);
+      return new THREE.Vector2(((v.x + 1) / 2) * box.width, ((1 - v.y) / 2) * box.height);
+    };
+    let best: { panels: [number, number]; distance: number } | null = null;
+    for (const joint of this.shown.joints) {
+      const a = onScreen(joint.line[0]);
+      const along = onScreen(joint.line[1]).sub(a);
+      const t = THREE.MathUtils.clamp(pointer.clone().sub(a).dot(along) / (along.lengthSq() || 1), 0, 1);
+      const distance = a.add(along.multiplyScalar(t)).distanceTo(pointer);
+      if (distance <= reach && (!best || distance < best.distance)) best = { panels: joint.panels, distance };
+    }
+    return best?.panels ?? null;
   }
 
   /** Hand presses in the view to a tool, or to nothing. */
@@ -330,7 +367,8 @@ export class Viewport {
         if (finished) this.tool?.up(e);
         else this.tool?.cancel();
       } else if (finished && !press.dragged) {
-        this.onClick(this.panelAt(e));
+        if (this.tool?.click) this.tool.click(e);
+        else this.onClick(this.panelAt(e));
       }
     };
     this.host.addEventListener("pointerup", (e) => release(e, true));
@@ -363,6 +401,18 @@ export class Viewport {
       outline.matrixAutoUpdate = false;
       outline.renderOrder = 10;
       this.marks.add(outline);
+    }
+
+    if (this.jointsShown) {
+      const same = (panels: [number, number]) =>
+        this.pickedJoint !== null && panels[0] === this.pickedJoint[0] && panels[1] === this.pickedJoint[1];
+      for (const picked of [false, true]) {
+        const lines = this.shown.joints.filter((j) => same(j.panels) === picked).flatMap((j) => [...j.line[0], ...j.line[1]]);
+        if (!lines.length) continue;
+        const mark = new LineSegments2(new LineSegmentsGeometry().setPositions(lines), picked ? this.hotLine : this.highlight);
+        mark.renderOrder = picked ? 11 : 10;
+        this.marks.add(mark);
+      }
     }
 
     const panel = this.shown.panels.find((p) => p.id === this.hotEdge?.panel);
@@ -404,7 +454,8 @@ export class Viewport {
     }
     const solid = new THREE.ExtrudeGeometry(shape, { depth: panel.thickness, bevelEnabled: false });
 
-    const body = new THREE.Mesh(solid, this.wood);
+    // An extruded shape's faces come first and its cut edges second.
+    const body = new THREE.Mesh(solid, [this.wood, this.endGrain]);
     body.castShadow = true;
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(solid, 20), this.woodEdge);
 
@@ -446,6 +497,7 @@ export class Viewport {
     this.renderer.setClearColor(colors.workArea);
     this.grid.setColors(colors.gridMinor, colors.gridMajor);
     this.wood.color.copy(colors.wood);
+    this.endGrain.color.copy(colors.wood).multiplyScalar(0.72);
     this.woodEdge.color.copy(colors.woodEdge);
     this.highlight.color.copy(colors.selection);
     this.hotLine.color.copy(colors.selection);

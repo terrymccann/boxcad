@@ -2,9 +2,9 @@
 //! out on sheets of its material.
 
 use crate::id::PanelId;
+use crate::joints::{Built, build};
 use crate::model::Document;
 use crate::offset::{Region, compensate_kerf};
-use crate::outline::outline;
 use serde::Serialize;
 
 /// Space left around every part and at the sheet's edges, in millimeters.
@@ -36,7 +36,7 @@ pub struct FlatSheet {
 pub struct FlatPart {
     pub panel: PanelId,
     pub name: String,
-    /// The drawn size: what the part measures once cut.
+    /// What the part measures once cut, across its tabs and all.
     pub size: [f64; 2],
     /// The paths the laser follows, in sheet coordinates: holes first, so they
     /// are cut before the part comes loose, then the outside edge.
@@ -56,16 +56,25 @@ struct Loose {
 
 /// Lay out everything a design needs cut.
 pub fn flat(document: &Document) -> Flat {
+    flat_of(document, &build(document))
+}
+
+/// Lay out a design whose joints have already been worked out.
+pub fn flat_of(document: &Document, built: &Built) -> Flat {
     let mut sheets = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = built
+        .joints
+        .iter()
+        .filter_map(|j| Some(format!("{} and {} are butt-jointed. {}", j.names[0], j.names[1], j.problem.as_ref()?)))
+        .collect();
 
     for material in &document.materials {
         let mut parts = Vec::new();
         for panel in document.panels.iter().filter(|p| p.material == material.id) {
-            let Some(sketch) = document.sketch(panel.sketch) else { continue };
-            let drawn = match outline(sketch) {
-                Ok(o) => Region { outer: o.outer, holes: o.holes },
-                Err(problem) => {
+            let drawn = match built.outline(panel.id) {
+                Some(Ok(o)) => Region { outer: o.outer.clone(), holes: o.holes.clone() },
+                None => continue,
+                Some(Err(problem)) => {
                     warnings.push(format!("{} is left out: {problem}", panel.name));
                     continue;
                 }

@@ -3,6 +3,7 @@
 //! computes nothing else.
 
 use crate::id::{EntityId, PanelId};
+use crate::joints::{Built, JointView, build};
 use crate::model::{Document, Shape, ThicknessSide};
 use crate::outline::outline;
 use serde::Serialize;
@@ -11,6 +12,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Scene {
     pub panels: Vec<PanelView>,
+    /// Every place two panels meet, and how they are joined there.
+    pub joints: Vec<JointView>,
 }
 
 /// A straight edge of a panel that can be picked and dragged.
@@ -37,11 +40,12 @@ pub struct PanelView {
     pub y_axis: [f64; 3],
     /// The direction the thickness grows in: `x_axis` × `y_axis`.
     pub normal: [f64; 3],
-    /// The outside edge, counter-clockwise, in the panel's own x and y.
+    /// The outside edge with its joints cut, counter-clockwise, in the panel's own x and y.
     pub outline: Vec<[f64; 2]>,
     /// Holes, each clockwise.
     pub holes: Vec<Vec<[f64; 2]>>,
-    /// The outline's overall width and length, along its own x and y.
+    /// The width and length the panel was drawn at, along its own x and y,
+    /// before any joint added to it or cut into it.
     pub size: [f64; 2],
     /// Whether the outline is a plain rectangle, which can be sized by typing
     /// a width and length and by dragging its edges.
@@ -54,6 +58,11 @@ pub struct PanelView {
 
 /// Work out what to draw for a document.
 pub fn scene(document: &Document) -> Scene {
+    scene_of(document, &build(document))
+}
+
+/// What to draw for a document whose joints have already been worked out.
+pub fn scene_of(document: &Document, built: &Built) -> Scene {
     let panels = document
         .panels
         .iter()
@@ -67,11 +76,12 @@ pub fn scene(document: &Document) -> Scene {
                 ThicknessSide::Positive => plane.origin,
                 ThicknessSide::Negative => [0, 1, 2].map(|i| plane.origin[i] - normal[i] * material.thickness),
             };
-            let (outer, holes, problem) = match outline(sketch) {
-                Ok(o) => (o.outer, o.holes, None),
-                Err(e) => (Vec::new(), Vec::new(), Some(e.to_string())),
+            let (outer, holes, problem) = match built.outline(panel.id) {
+                Some(Ok(o)) => (o.outer.clone(), o.holes.clone(), None),
+                Some(Err(e)) => (Vec::new(), Vec::new(), Some(e.clone())),
+                None => (Vec::new(), Vec::new(), Some("its outline is missing".to_owned())),
             };
-            let size = extent(&outer);
+            let size = outline(sketch).map_or([0.0, 0.0], |drawn| extent(&drawn.outer));
             let edges = sketch
                 .entities
                 .iter()
@@ -98,7 +108,7 @@ pub fn scene(document: &Document) -> Scene {
             })
         })
         .collect();
-    Scene { panels }
+    Scene { panels, joints: built.joints.clone() }
 }
 
 /// How far a set of points spreads in x and in y.

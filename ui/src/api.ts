@@ -40,8 +40,29 @@ export interface Plane {
   y_axis: Vec3;
 }
 
+/** A place where two panels meet, and how they are joined there. */
+export interface JointView {
+  /** The panel whose edge ends against the other, then the other. */
+  panels: [number, number];
+  names: [string, string];
+  meeting: "corner" | "tee";
+  /** The joint as it is made. */
+  kind: "finger" | "butt";
+  /** Whether its settings were chosen by the user, or are the app's. */
+  chosen: boolean;
+  /** The ends of the line the panels meet along, in space. */
+  line: [Vec3, Vec3];
+  length: number;
+  /** How many fingers, counting both panels', and how wide each is. */
+  finger_count: number;
+  finger_width: number;
+  /** Why the joint could not be made as asked, if it could not. */
+  problem: string | null;
+}
+
 export interface Scene {
   panels: PanelView[];
+  joints: JointView[];
 }
 
 export interface Material {
@@ -51,6 +72,8 @@ export interface Material {
   kerf: number;
   sheet: { width: number; length: number };
   grain: "none" | "along_width" | "along_length";
+  /** Extra room cut into every slot and notch, in millimeters. */
+  joint_clearance: number;
 }
 
 /** One part as it will be cut, on its sheet. */
@@ -138,6 +161,14 @@ export const api = {
   /** The size of the sheets a material comes in, in millimeters. */
   setMaterialSheet: (id: number, width: number, length: number) =>
     ask("set_material_sheet", { id, width, length }),
+  /** The extra room cut into a material's slots and notches, in millimeters. */
+  setMaterialClearance: (id: number, clearance: number) => ask("set_material_clearance", { id, clearance }),
+  /**
+   * Choose how two panels that meet are joined. A null finger width or count
+   * leaves it to the app; a count wins over a width.
+   */
+  setJoint: (a: number, b: number, kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null) =>
+    ask("set_joint", { a, b, kind, finger_width: fingerWidth, finger_count: fingerCount }),
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
   /** Start drawing a rectangular panel between two corners, in the x and y of the plane it is drawn on. */
   addPanel: (plane: Plane, a: Vec2, b: Vec2) => ask("add_panel", { plane, a, b }),
