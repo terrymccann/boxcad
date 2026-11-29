@@ -2,8 +2,8 @@
 // positions into requests to the core and shows what comes back; the sizes and
 // shapes are always the core's.
 
-import { api, type Plane, type Snapshot, type Units, type Vec2 } from "./api";
-import { formatSize } from "./units";
+import { api, type Plane, type Snap, type Snapshot, type Units, type Vec2, type Vec3 } from "./api";
+import { formatLength, formatSize } from "./units";
 import type { EdgeRef, ViewTool, Viewport } from "./viewport";
 
 /** What a tool needs from the rest of the app. */
@@ -387,4 +387,169 @@ export class JointTool implements ViewTool {
   click(e: PointerEvent) {
     this.onPick(this.host.viewport.jointAt(e));
   }
+}
+
+/** A panel being moved: which one, and how far it has gone since it was picked up. */
+export interface Moving {
+  panel: number;
+  name: string;
+  by: Vec3;
+}
+
+/** A snap in a few words, such as "Against Left wall". */
+export function describeSnap(snap: Snap): string {
+  const words = { touching: "Against", flush: "Level with", centered: "Centered on", inset: "One thickness in from" };
+  return `${words[snap.alignment]} ${snap.name}`;
+}
+
+/** How near, in pixels, a dragged panel must come to something to snap to it. */
+const SNAP_REACH = 9;
+
+/**
+ * Modify ▸ Move and Modify ▸ Copy: drag a panel across the ground, or type
+ * how far it should go. Copy leaves the panel where it is and drags a copy
+ * off it. The moves made on one panel are a single undo step, which stays
+ * open to typed corrections until another panel is picked or the tool is put away.
+ */
+export class MoveTool implements ViewTool {
+  cursor = "default";
+  /** Told whenever the panel being moved changes, and with null when there is none. */
+  onChange: (moving: Moving | null) => void = () => {};
+  private stream: Stream;
+  /** The panel being moved, where it was when picked, and how far it has gone. */
+  private target: { panel: number; start: Vec3; by: Vec3; changed: boolean } | null = null;
+  private drag: { source: number; plane: Plane; grab: Vec2; at: Vec3; before: Vec3; copied: boolean } | null = null;
+
+  constructor(private host: ToolHost, private copies: boolean) {
+    this.stream = new Stream(host.problem);
+  }
+
+  /** The panel being moved, if there is one. */
+  get moving(): Moving | null {
+    const t = this.target;
+    const view = t && this.host.snapshot().scene.panels.find((p) => p.id === t.panel);
+    return t && view ? { panel: t.panel, name: view.name, by: t.by } : null;
+  }
+
+  down(e: PointerEvent): boolean {
+    const view = this.host.viewport;
+    const hit = view.hitAt(e);
+    if (!hit) return false;
+    // The panel slides level with the ground, at the height it was grabbed.
+    const plane: Plane = { origin: [0, 0, hit.point[2]], x_axis: [1, 0, 0], y_axis: [0, 1, 0] };
+    const grab = view.planePoint(e, plane);
+    if (!grab) return false;
+    // Picking up a different panel, or pulling off another copy, finishes the last move.
+    if (this.copies || this.target?.panel !== hit.panel) {
+      this.finish();
+      if (!this.copies) this.pick(hit.panel);
+    }
+    this.drag = { source: hit.panel, plane, grab, at: hit.point, before: this.target?.by ?? [0, 0, 0], copied: false };
+    return true;
+  }
+
+  move(e: PointerEvent) {
+    const drag = this.drag;
+    const point = drag && this.host.viewport.planePoint(e, drag.plane);
+    if (!drag || !point) return;
+    const slid = snap([point[0] - drag.grab[0], point[1] - drag.grab[1]], this.units());
+    if (this.copies && !this.target && slid[0] === 0 && slid[1] === 0) return;
+    const reach = SNAP_REACH * this.host.viewport.mmPerPixel(drag.at);
+    this.stream.send(async () => {
+      if (this.copies && !this.target) {
+        // The copy is made only once the drag has gone somewhere.
+        const made = await api.copyPanel(drag.source);
+        this.host.show(made);
+        this.pick(made.scene.panels[made.scene.panels.length - 1].id);
+        drag.copied = true;
+      }
+      await this.moveTo([drag.before[0] + slid[0], drag.before[1] + slid[1], drag.before[2]], reach, e);
+    });
+  }
+
+  up() {
+    this.drag = null;
+    this.stream.send(async () => this.host.tag(null));
+  }
+
+  cancel() {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      this.host.tag(null);
+      if (!drag || !this.target) return;
+      if (drag.copied) {
+        this.host.show(await api.cancelStroke());
+        this.forget();
+      } else {
+        await this.moveTo(drag.before, null);
+      }
+    });
+  }
+
+  /** Put the panel an exact distance from where it was picked up. Rejects with the reason if refused. */
+  async setBy(by: Vec3) {
+    if (this.target) await this.moveTo(by, null);
+  }
+
+  /** Finish the move: it is one undo step, and the next is another. */
+  finish() {
+    const changed = this.target?.changed;
+    this.forget();
+    if (changed) this.stream.send(async () => this.host.show(await api.endStroke()));
+  }
+
+  leave() {
+    this.drag = null;
+    this.host.tag(null);
+    this.finish();
+  }
+
+  /** The design changed some other way: if the panel is gone, as after Undo, let go of it. */
+  sync(snapshot: Snapshot) {
+    if (this.target && !snapshot.scene.panels.some((p) => p.id === this.target!.panel)) this.forget();
+  }
+
+  private pick(panel: number) {
+    const view = this.host.snapshot().scene.panels.find((p) => p.id === panel);
+    if (!view) return;
+    this.target = { panel, start: view.origin, by: [0, 0, 0], changed: false };
+    this.onChange(this.moving);
+  }
+
+  private forget() {
+    if (!this.target) return;
+    this.target = null;
+    this.onChange(null);
+  }
+
+  /** Move the panel to `by` from where it was picked up, snapping if given a reach. */
+  private async moveTo(by: Vec3, reach: number | null, e?: PointerEvent) {
+    const target = this.target;
+    const now = target && this.host.snapshot().scene.panels.find((p) => p.id === target.panel);
+    if (!target || !now) return;
+    const step = [0, 1, 2].map((k) => target.start[k] + by[k] - now.origin[k]) as Vec3;
+    const snapshot = await api.movePanel(target.panel, step, reach);
+    const moved = snapshot.scene.panels.find((p) => p.id === target.panel);
+    if (!moved) return;
+    // Where it ended up is the core's answer: a snap may have nudged it.
+    target.by = [0, 1, 2].map((k) => round(moved.origin[k] - target.start[k])) as Vec3;
+    target.changed = true;
+    this.host.show(snapshot);
+    this.onChange(this.moving);
+    if (e) {
+      const units = snapshot.display_units;
+      const went = `Right ${formatLength(target.by[0], units, false)}, back ${formatLength(target.by[1], units)}`;
+      this.host.tag([went, ...snapshot.snaps.map(describeSnap)].join(" · "), e);
+    }
+  }
+
+  private units(): Units {
+    return this.host.snapshot().display_units;
+  }
+}
+
+/** Clear the dust that adding and subtracting leaves on a length. */
+function round(mm: number): number {
+  return Math.round(mm * 1e6) / 1e6;
 }

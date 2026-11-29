@@ -57,7 +57,8 @@ const GROUPS: Group[] = [
     icon: "modify",
     tools: [
       ready("push-pull", "Push/pull", "pushPull"),
-      soon("move", "Move", "move"),
+      ready("move", "Move", "move"),
+      ready("copy", "Copy", "copy"),
       soon("round-corner", "Round corner", "roundCorner"),
       soon("profile-edge", "Profile edge", "profileEdge"),
     ],

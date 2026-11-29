@@ -78,6 +78,12 @@ impl Built {
     }
 }
 
+/// The space a panel fills, as its lowest and highest corners, if it is a
+/// rectangle squared up with the world's axes.
+pub fn space_of(document: &Document, panel: PanelId) -> Option<([f64; 3], [f64; 3])> {
+    slab(document, panel).map(|s| (s.lo, s.hi))
+}
+
 /// A rectangular panel squared up with the world's axes: the space it fills
 /// and how its own x and y run.
 struct Slab {

@@ -258,6 +258,22 @@ export class Viewport {
     return null;
   }
 
+  /** The panel under the pointer and the point on it that the pointer is over, if any. */
+  hitAt(e: PointerEvent): { panel: number; point: [number, number, number] } | null {
+    const hit = this.rayAt(e).intersectObjects(this.panels.children, true)[0];
+    for (let o: THREE.Object3D | null = hit?.object ?? null; o; o = o.parent) {
+      if (typeof o.userData.panelId === "number") return { panel: o.userData.panelId, point: hit.point.toArray() };
+    }
+    return null;
+  }
+
+  /** How many millimeters one pixel on screen covers at a point in space. */
+  mmPerPixel(point: [number, number, number]): number {
+    const distance = this.camera.position.distanceTo(new THREE.Vector3(...point));
+    const tall = 2 * distance * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    return tall / this.renderer.domElement.clientHeight;
+  }
+
   /** The straight edge nearest the pointer on screen, if one is within reach. */
   edgeAt(e: PointerEvent): EdgeRef | null {
     const reach = e.pointerType === "touch" ? 28 : 14;

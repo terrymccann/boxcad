@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 use crate::scene::{Scene, scene_of};
+use crate::snap::{Snap, snap_move};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -50,6 +51,8 @@ pub enum SessionError {
     NoSuchBox,
     #[error("Those two panels do not meet")]
     NoSuchJoint,
+    #[error("Move distance must be a number")]
+    BadMove,
 }
 
 /// Something the interface asks of the open design. This is the whole of what
@@ -134,6 +137,19 @@ pub enum Request {
     SetPanelSize { id: PanelId, width: f64, length: f64 },
     MovePanelEdge { id: PanelId, edge: EntityId, to: [f64; 2], in_drag: bool },
     DeletePanel { id: PanelId },
+    /// Move a panel by a distance along the world's X, Y and Z. With `snap`,
+    /// a reach in millimeters, a sideways move is nudged to line the panel up
+    /// with whatever is within that reach.
+    MovePanel {
+        id: PanelId,
+        by: [f64; 3],
+        #[serde(default)]
+        snap: Option<f64>,
+        in_drag: bool,
+    },
+    /// Make a copy of a panel in the same place, ready to be moved. This
+    /// begins a drag: moving the copy with `in_drag` set is the same undo step.
+    CopyPanel { id: PanelId },
     /// Enter a license key.
     EnterLicense { key: String },
     /// Forget the license key, for moving it to another computer.
@@ -196,7 +212,9 @@ impl App {
                 return Err("The trial has ended. Enter a license to export".to_owned());
             }
             design_request => {
-                self.design.request(design_request)?;
+                // The design's own answer may carry what a move snapped to.
+                let design = self.design.request(design_request)?;
+                return Ok(AppSnapshot { design, license: self.standing() });
             }
         }
         Ok(self.snapshot())
@@ -237,12 +255,15 @@ pub struct Snapshot {
     pub scene: Scene,
     /// The parts as they will be cut, laid out on sheets.
     pub flat: Flat,
+    /// What the move just asked for snapped to, if it was a move and it snapped.
+    pub snaps: Vec<Snap>,
 }
 
 impl History {
     /// Do what the interface asked and report how the design now looks, or
     /// say in a sentence why it was refused.
     pub fn request(&mut self, request: Request) -> Result<Snapshot, String> {
+        let mut snaps = Vec::new();
         let done: Result<(), SessionError> = match request {
             Request::Snapshot => Ok(()),
             Request::New => {
@@ -295,6 +316,19 @@ impl History {
             Request::SetPanelSize { id, width, length } => self.set_panel_size(id, width, length),
             Request::MovePanelEdge { id, edge, to, in_drag } => self.move_panel_edge(id, edge, to, in_drag),
             Request::DeletePanel { id } => self.delete_panel(id),
+            Request::MovePanel { id, by, snap, in_drag } => {
+                let by = match snap {
+                    // Only sideways moves snap; a typed distance is taken as given.
+                    Some(reach) if reach.is_finite() && reach > 0.0 => {
+                        let (snapped, found) = snap_move(self.document(), id, by, &[0, 1], reach);
+                        snaps = found;
+                        snapped
+                    }
+                    _ => by,
+                };
+                self.move_panel(id, by, in_drag)
+            }
+            Request::CopyPanel { id } => self.copy_panel(id).map(|_| ()),
             // These belong to the app, not to a design; `App::request` answers them.
             Request::EnterLicense { .. } | Request::RemoveLicense => Err(SessionError::NotADesignRequest),
             Request::EndStroke => {
@@ -306,7 +340,7 @@ impl History {
                 Ok(())
             }
         };
-        done.map(|()| self.snapshot()).map_err(|problem| problem.to_string())
+        done.map(|()| Snapshot { snaps, ..self.snapshot() }).map_err(|problem| problem.to_string())
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -323,6 +357,7 @@ impl History {
             materials: document.materials.clone(),
             scene: scene_of(document, &built),
             flat: flat_of(document, &built),
+            snaps: Vec::new(),
         }
     }
 
@@ -606,6 +641,66 @@ impl History {
             1 => Ok(self.apply(label, edits.remove(0))?),
             _ => Ok(self.apply(label, Edit::Group(edits))?),
         }
+    }
+
+    /// Move a panel through space without turning it. Its joints are worked
+    /// out afresh from wherever it ends up.
+    pub fn move_panel(&mut self, id: PanelId, by: [f64; 3], in_drag: bool) -> Result<(), SessionError> {
+        if !by.iter().all(|v| v.is_finite()) {
+            return Err(SessionError::BadMove);
+        }
+        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?;
+        let sketch = self.document().sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
+        if by == [0.0; 3] {
+            return Ok(());
+        }
+        let mut moved = sketch.clone();
+        for (at, distance) in moved.plane.origin.iter_mut().zip(by) {
+            *at += distance;
+        }
+        if in_drag {
+            self.apply_stroke("Move panel", Item::Sketch(moved))?;
+        } else {
+            self.apply("Move panel", Edit::Replace(Item::Sketch(moved)))?;
+        }
+        Ok(())
+    }
+
+    /// Make a copy of a panel exactly where the original is, with its own
+    /// outline, and return it. This begins a drag on the copy.
+    pub fn copy_panel(&mut self, id: PanelId) -> Result<PanelId, SessionError> {
+        let panel = self.document().panel(id).ok_or(SessionError::NoSuchPanel)?.clone();
+        let mut outline = self.document().sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?.clone();
+        // "Divider" is copied as "Divider 2", then "Divider 3".
+        let base = match panel.name.rsplit_once(' ') {
+            Some((base, number)) if number.parse::<u32>().is_ok() => base.to_owned(),
+            _ => panel.name.clone(),
+        };
+        let number = 1 + self
+            .document()
+            .panels
+            .iter()
+            .filter_map(|p| match p.name.strip_prefix(base.as_str())? {
+                "" => Some(1),
+                rest => rest.strip_prefix(' ')?.parse::<u32>().ok(),
+            })
+            .max()
+            .unwrap_or(1);
+        let name = format!("{base} {number}");
+
+        outline.id = SketchId(self.allocate_id());
+        outline.name = format!("{name} outline");
+        for entity in &mut outline.entities {
+            entity.id = EntityId(self.allocate_id());
+        }
+        let copy = Panel { id: PanelId(self.allocate_id()), name, sketch: outline.id, ..panel };
+        let (copy_id, key) = (copy.id, ItemId::Sketch(outline.id));
+        self.apply_opening_stroke(
+            "Copy panel",
+            Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(copy))]),
+            key,
+        )?;
+        Ok(copy_id)
     }
 
     /// Remove a panel, its outline if nothing else uses it, and anything
@@ -1161,6 +1256,113 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_is_moved_by_dragging_or_by_a_typed_distance() {
+        let mut h = new_design();
+        let id = h.add_panel_on(Plane::facing_side(20.0), [0.0, 0.0], [120.0, 80.0]).unwrap();
+        h.end_stroke();
+        let before = h.snapshot().scene.panels[0].clone();
+        for by in [[5.0, 0.0, 0.0], [10.0, 4.0, 0.0], [25.0, 6.0, 0.0]] {
+            h.move_panel(id, by, true).unwrap();
+        }
+        h.end_stroke();
+        let after = h.snapshot().scene.panels[0].clone();
+        assert_eq!(after.origin, [60.0, 10.0, 0.0]);
+        // Only where it is has changed.
+        assert_eq!((after.size, after.normal, after.outline.clone()), (before.size, before.normal, before.outline.clone()));
+        assert_eq!(after.edges, before.edges);
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Move panel"]);
+        // A typed distance is its own step, and can go up.
+        h.move_panel(id, [0.0, 0.0, 12.5], false).unwrap();
+        assert_eq!(h.snapshot().scene.panels[0].origin, [60.0, 10.0, 12.5]);
+        h.move_panel(id, [0.0; 3], false).unwrap();
+        assert_eq!(h.undo_labels().count(), 3, "a move of nothing is not an edit");
+        h.undo();
+        h.undo();
+        assert_eq!(h.snapshot().scene.panels[0], before);
+        assert_eq!(h.move_panel(id, [f64::NAN, 0.0, 0.0], false).unwrap_err().to_string(), "Move distance must be a number");
+        assert!(matches!(h.move_panel(PanelId(999), [1.0, 0.0, 0.0], false), Err(SessionError::NoSuchPanel)));
+    }
+
+    #[test]
+    fn moving_a_wall_away_undoes_its_joints_and_moving_it_back_restores_them() {
+        let mut h = new_design();
+        let ids = h.add_box(tray(FloorFit::Under)).unwrap();
+        h.end_stroke();
+        let jointed = h.snapshot().scene;
+        assert_eq!(jointed.joints.len(), 8);
+        h.move_panel(ids[1], [0.0, -50.0, 0.0], false).unwrap();
+        let apart = h.snapshot().scene;
+        assert_eq!(apart.joints.len(), 5);
+        // The front wall is a plain rectangle again, and the floor's front edge has no notches.
+        assert_eq!(apart.panels[1].outline.len(), 4);
+        assert!(apart.panels[0].outline.len() < jointed.panels[0].outline.len());
+        h.move_panel(ids[1], [0.0, 50.0, 0.0], false).unwrap();
+        assert_eq!(h.snapshot().scene, jointed);
+    }
+
+    #[test]
+    fn a_copy_is_its_own_panel_and_copying_then_dragging_is_one_undo_step() {
+        let mut h = new_design();
+        let first = h.add_panel_on(Plane::facing_front(30.0), [0.0, 0.0], [100.0, 40.0]).unwrap();
+        h.end_stroke();
+        let copy = h.copy_panel(first).unwrap();
+        h.move_panel(copy, [0.0, 20.0, 0.0], true).unwrap();
+        h.move_panel(copy, [0.0, 20.0, 0.0], true).unwrap();
+        h.end_stroke();
+        let s = h.snapshot();
+        assert_eq!(s.scene.panels.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Panel 1", "Panel 2"]);
+        assert_eq!(s.scene.panels[1].origin, [0.0, 70.0, 0.0]);
+        assert_eq!(s.scene.panels[0].origin, [0.0, 30.0, 0.0]);
+        assert_eq!(s.scene.panels[1].size, [100.0, 40.0]);
+        // Nothing is shared: every id is new.
+        let (a, b) = (&h.document().panels[0], &h.document().panels[1]);
+        assert_ne!(a.sketch, b.sketch);
+        let ids = |i: usize| h.document().sketches[i].entities.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert!(ids(0).iter().all(|id| !ids(1).contains(id)));
+        assert_eq!(h.undo_labels().collect::<Vec<_>>(), ["Draw panel", "Copy panel"]);
+        // Resizing the copy leaves the original alone.
+        h.set_panel_size(copy, 60.0, 40.0).unwrap();
+        assert_eq!(h.snapshot().scene.panels[0].size, [100.0, 40.0]);
+        h.undo();
+        h.undo();
+        assert_eq!(h.document().panels.len(), 1);
+        // A copy that is never moved can be given up.
+        h.copy_panel(first).unwrap();
+        assert!(h.cancel_stroke());
+        assert_eq!((h.document().panels.len(), h.can_redo()), (1, false));
+        // Names count up from whatever is there.
+        let mut b = new_design();
+        let ids = b.add_box(tray(FloorFit::Under)).unwrap();
+        b.end_stroke();
+        for expected in ["Left wall 2", "Left wall 3"] {
+            let id = b.copy_panel(ids[3]).unwrap();
+            b.end_stroke();
+            assert_eq!(b.document().panel(id).unwrap().name, expected);
+        }
+    }
+
+    #[test]
+    fn a_move_request_can_snap_and_says_what_it_snapped_to() {
+        let mut h = new_design();
+        h.add_box(tray(FloorFit::Under)).unwrap();
+        h.end_stroke();
+        let loose = h.add_panel_on(Plane::facing_front(50.0), [300.0, 0.0], [400.0, 40.0]).unwrap();
+        h.end_stroke();
+        let ask = |h: &mut History, snap: &str| {
+            let json = format!(r#"{{"command":"move_panel","args":{{"id":{loose},"by":[-98,0,0],{snap}"in_drag":false}}}}"#);
+            h.request(serde_json::from_str(&json).unwrap()).unwrap()
+        };
+        let s = ask(&mut h, r#""snap":3,"#);
+        assert_eq!(s.scene.panels[5].origin, [-100.0, 50.0, 0.0], "it was nudged the last 2 mm");
+        assert_eq!(serde_json::to_value(&s.snaps).unwrap(), serde_json::json!([{ "axis": 0, "alignment": "touching", "panel": s.scene.panels[0].id, "name": "Floor" }]));
+        // The next request says nothing of it.
+        assert!(h.request(Request::Undo).unwrap().snaps.is_empty());
+        let s = ask(&mut h, "");
+        assert_eq!(s.scene.panels[5].origin, [-98.0, 50.0, 0.0]);
+        assert!(s.snaps.is_empty());
+    }
+
+    #[test]
     fn requests_arrive_as_json_and_answer_with_a_snapshot() {
         let mut h = new_design();
         let mut ask = |json: &str| h.request(serde_json::from_str(json).unwrap());
@@ -1352,6 +1554,22 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&project).unwrap();
+    }
+
+    #[test]
+    fn the_app_passes_on_what_a_move_snapped_to() {
+        let seller = crate::license::testing::Seller::new();
+        let mut app = app_first_run_on("2026-12-01", &seller);
+        app.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 60.0], plane: Plane::ground() }).unwrap();
+        app.request(Request::EndStroke).unwrap();
+        let s = app.request(Request::AddPanel { a: [150.0, 0.0], b: [200.0, 60.0], plane: Plane::ground() }).unwrap();
+        app.request(Request::EndStroke).unwrap();
+        let id = s.design.scene.panels[1].id;
+        let s = app.request(Request::MovePanel { id, by: [-48.0, 0.0, 0.0], snap: Some(3.0), in_drag: false }).unwrap();
+        assert_eq!(s.design.snaps.len(), 2, "against the first panel, and level with it");
+        assert_eq!(s.design.scene.panels[1].outline[0], [150.0, 0.0]);
+        assert_eq!(s.design.scene.panels[1].origin, [-50.0, 0.0, 0.0]);
+        assert!(app.snapshot().design.snaps.is_empty());
     }
 
     #[test]

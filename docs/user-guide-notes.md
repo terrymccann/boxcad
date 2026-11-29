@@ -53,6 +53,24 @@ with a correct kerf is a tight fit. A negative clearance makes notches
 narrower than their tabs, for a press fit. The fit test will replace typing
 this number.
 
+## Moving, copying and snapping
+
+Move and Copy slide a panel level with the ground. Up is typed, in the card.
+The card's Right, Back and Up are how far the panel has gone since it was
+picked up, so a drag can be corrected to an exact distance afterwards. All the
+moves made on one panel are a single undo step.
+
+Copy makes the copy only once the drag goes somewhere, so a stray click copies
+nothing. A copy has its own outline and takes the next number in its name.
+
+While dragging, a panel within a few pixels of lining up with another is nudged
+the rest of the way, and the tag beside the pointer says how: against it, level
+with it, centered on it, or one thickness in from it. A typed distance never
+snaps.
+
+Joints are worked out from where panels are. Moving a wall away from a box
+removes its joints from both sides; moving it back restores them.
+
 ## Names for sizes
 
 A panel or a sheet has a thickness, a width and a length. Height is only used
