@@ -9,6 +9,8 @@ import { formatLength, parseLength } from "./units";
 export interface MaterialActions {
   /** Thickness and kerf in millimeters. Rejects with the reason if refused. */
   setNumbers(id: number, thickness: number, kerf: number): Promise<void>;
+  /** The extra room cut into slots and notches, in millimeters. */
+  setClearance(id: number, clearance: number): Promise<void>;
   /** Sheet width and length in millimeters. */
   setSheet(id: number, width: number, length: number): Promise<void>;
   setUnits(units: Units): Promise<void>;
@@ -20,6 +22,7 @@ export class MaterialCard {
   private name = staticField("Name");
   private thickness = numberField("Thickness");
   private kerf = numberField("Kerf");
+  private clearance = numberField("Joint clearance");
   private sheetWidth = numberField("Sheet width");
   private sheetLength = numberField("Sheet length");
   private unitButtons = new Map<Units, HTMLButtonElement>();
@@ -46,6 +49,7 @@ export class MaterialCard {
     for (const field of [this.thickness, this.kerf]) {
       onCommit(field.input, () => this.commit(), () => this.fill());
     }
+    onCommit(this.clearance.input, () => this.commitClearance(), () => this.fill());
     for (const field of [this.sheetWidth, this.sheetLength]) {
       onCommit(field.input, () => this.commitSheet(), () => this.fill());
     }
@@ -53,6 +57,7 @@ export class MaterialCard {
       this.name.row,
       this.thickness.row,
       this.kerf.row,
+      this.clearance.row,
       this.sheetWidth.row,
       this.sheetLength.row,
       unitsRow,
@@ -83,9 +88,10 @@ export class MaterialCard {
     this.name.value.textContent = material.name;
     this.thickness.input.value = formatLength(material.thickness, this.units, false);
     this.kerf.input.value = formatLength(material.kerf, this.units, false);
+    this.clearance.input.value = formatLength(material.joint_clearance, this.units, false);
     this.sheetWidth.input.value = formatLength(material.sheet.width, this.units, false);
     this.sheetLength.input.value = formatLength(material.sheet.length, this.units, false);
-    for (const field of [this.thickness, this.kerf, this.sheetWidth, this.sheetLength]) {
+    for (const field of [this.thickness, this.kerf, this.clearance, this.sheetWidth, this.sheetLength]) {
       field.unit.textContent = this.units;
     }
     for (const [units, button] of this.unitButtons) {
@@ -105,6 +111,18 @@ export class MaterialCard {
       return;
     }
     void this.frame.run(() => this.actions.setNumbers(material.id, thickness, kerf));
+  }
+
+  /** Send the typed joint clearance to the core. */
+  private commitClearance() {
+    const material = this.material;
+    if (!material) return;
+    const clearance = parseLength(this.clearance.input.value, this.units);
+    if (clearance === null) {
+      this.frame.fail("Joint clearance must be a number");
+      return;
+    }
+    void this.frame.run(() => this.actions.setClearance(material.id, clearance));
   }
 
   /** Send the typed sheet size to the core. */

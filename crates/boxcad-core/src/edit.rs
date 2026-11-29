@@ -1,8 +1,8 @@
 //! Edits: the only way a document changes. Applying one returns the edit that
 //! undoes it, so undo is a list of edits and nothing else.
 
-use crate::id::{MaterialId, PanelId, ParameterId, SketchId};
-use crate::model::{DisplayUnits, Document, Material, ModelError, Panel, Parameter, Sketch};
+use crate::id::{JointId, MaterialId, PanelId, ParameterId, SketchId};
+use crate::model::{DisplayUnits, Document, Joint, Material, ModelError, Panel, Parameter, Sketch};
 
 /// Something a document holds a list of.
 #[derive(Debug, Clone, PartialEq)]
@@ -10,6 +10,7 @@ pub enum Item {
     Material(Material),
     Sketch(Sketch),
     Panel(Panel),
+    Joint(Joint),
     Parameter(Parameter),
 }
 
@@ -19,6 +20,7 @@ pub enum ItemId {
     Material(MaterialId),
     Sketch(SketchId),
     Panel(PanelId),
+    Joint(JointId),
     Parameter(ParameterId),
 }
 
@@ -28,6 +30,7 @@ impl Item {
             Item::Material(m) => ItemId::Material(m.id),
             Item::Sketch(s) => ItemId::Sketch(s.id),
             Item::Panel(p) => ItemId::Panel(p.id),
+            Item::Joint(j) => ItemId::Joint(j.id),
             Item::Parameter(p) => ItemId::Parameter(p.id),
         }
     }
@@ -39,6 +42,7 @@ impl std::fmt::Display for ItemId {
             ItemId::Material(id) => write!(f, "material {id}"),
             ItemId::Sketch(id) => write!(f, "sketch {id}"),
             ItemId::Panel(id) => write!(f, "panel {id}"),
+            ItemId::Joint(id) => write!(f, "joint {id}"),
             ItemId::Parameter(id) => write!(f, "parameter {id}"),
         }
     }
@@ -99,6 +103,7 @@ impl Document {
                     Item::Material(m) => insert(&mut self.materials, m, at, id)?,
                     Item::Sketch(s) => insert(&mut self.sketches, s, at, id)?,
                     Item::Panel(p) => insert(&mut self.panels, p, at, id)?,
+                    Item::Joint(j) => insert(&mut self.joints, j, at, id)?,
                     Item::Parameter(p) => insert(&mut self.parameters, p, at, id)?,
                 }
                 Ok(Edit::Remove(id))
@@ -108,6 +113,7 @@ impl Document {
                     ItemId::Material(k) => remove(&mut self.materials, |m| m.id == k, Item::Material),
                     ItemId::Sketch(k) => remove(&mut self.sketches, |s| s.id == k, Item::Sketch),
                     ItemId::Panel(k) => remove(&mut self.panels, |p| p.id == k, Item::Panel),
+                    ItemId::Joint(k) => remove(&mut self.joints, |j| j.id == k, Item::Joint),
                     ItemId::Parameter(k) => {
                         remove(&mut self.parameters, |p| p.id == k, Item::Parameter)
                     }
@@ -123,6 +129,7 @@ impl Document {
                     }
                     Item::Sketch(s) => replace(&mut self.sketches, s, |a, b| a.id == b.id, Item::Sketch),
                     Item::Panel(p) => replace(&mut self.panels, p, |a, b| a.id == b.id, Item::Panel),
+                    Item::Joint(j) => replace(&mut self.joints, j, |a, b| a.id == b.id, Item::Joint),
                     Item::Parameter(p) => {
                         replace(&mut self.parameters, p, |a, b| a.id == b.id, Item::Parameter)
                     }
@@ -196,6 +203,7 @@ mod tests {
             kerf: 0.15,
             sheet: SheetSize { width: 600.0, length: 400.0 },
             grain: Grain::None,
+            joint_clearance: 0.0,
         }
     }
 

@@ -62,7 +62,7 @@ const GROUPS: Group[] = [
       soon("profile-edge", "Profile edge", "profileEdge"),
     ],
   },
-  { id: "joints", label: "Joints", icon: "joints", tools: [soon("joint", "Joint", "joints")] },
+  { id: "joints", label: "Joints", icon: "joints", tools: [ready("joint", "Joint", "joints")] },
   {
     id: "decorate",
     label: "Decorate",

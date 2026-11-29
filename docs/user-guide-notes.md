@@ -26,6 +26,28 @@ exported LightBurn project, and the title inside an exported SVG.
 Confirmed on Terry's laser on November 28, 2026: a 0.15 mm kerf in Box CAD with
 no kerf offset in LightBurn cut a panel to its exact drawn size.
 
+## Joints and joint clearance
+
+Where one panel's edge ends against another at a corner, Box CAD cuts a finger
+joint by default. The panel that ends there grows tabs one material thickness
+long; the other loses notches to match and keeps the corner itself. Fingers aim
+for three thicknesses wide, and there is always an odd number of them.
+
+The Joint tool changes one joint at a time: finger or glued butt, a finger
+width to aim for, or an exact count. An exact count wins over a width. Pressing
+Finger again hands both back to the app.
+
+A joint that cannot be cut as asked is made as a butt joint, and the reason is
+shown in the joint's card and listed with the flat parts. The reasons so far:
+the edge is shorter than three thicknesses, or the count asked for would make
+fingers narrower than the material is thick.
+
+Joint clearance is a number on the material. It widens every notch by that
+much and leaves the tabs alone. Zero cuts tabs and notches the same size, which
+with a correct kerf is a tight fit. A negative clearance makes notches
+narrower than their tabs, for a press fit. The fit test will replace typing
+this number.
+
 ## Names for sizes
 
 A panel or a sheet has a thickness, a width and a length. Height is only used

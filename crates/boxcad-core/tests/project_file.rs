@@ -3,8 +3,8 @@
 
 use boxcad_core::file::{self, FileError};
 use boxcad_core::{
-    DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item, Material, MaterialId, ModelError,
-    Panel, PanelId, Parameter, ParameterId, ParameterUnit, Plane, Shape, SheetSize, Sketch,
+    DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item, Joint, JointEnd, JointId, JointKind, Material,
+    MaterialId, ModelError, Panel, PanelId, Parameter, ParameterId, ParameterUnit, Plane, Shape, SheetSize, Sketch,
     SketchId, ThicknessSide,
 };
 use serde_json::Value;
@@ -14,6 +14,8 @@ use serde_json::Value;
 const V1_FIXTURE: &str = include_str!("fixtures/one-panel-v1.boxcad");
 /// The same design saved by version 2.
 const V2_FIXTURE: &str = include_str!("fixtures/one-panel-v2.boxcad");
+/// A box saved by version 3, with a joint clearance and two joints the user changed.
+const V3_FIXTURE: &str = include_str!("fixtures/box-v3.boxcad");
 
 /// A document that uses every kind of thing the model has, with numbers that
 /// are awkward to write as decimals.
@@ -28,6 +30,7 @@ fn busy_document() -> Document {
         kerf: 0.1 + 0.2,
         sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::AlongWidth,
+        joint_clearance: 0.1 - 0.3,
     };
     let acrylic = Material {
         id: MaterialId(id()),
@@ -36,6 +39,7 @@ fn busy_document() -> Document {
         kerf: 1e-7,
         sheet: SheetSize { width: 304.8, length: 25.4 * 12.0 },
         grain: Grain::None,
+        joint_clearance: 0.0,
     };
 
     let outline_id = SketchId(id());
@@ -73,6 +77,15 @@ fn busy_document() -> Document {
         thickness_side: ThicknessSide::Negative,
     };
 
+    let joint = Joint {
+        id: JointId(id()),
+        a: JointEnd { panel: base.id, edge: Some(sides[1]) },
+        b: JointEnd { panel: lid.id, edge: None },
+        kind: JointKind::Finger,
+        finger_width: Some(25.4 / 3.0),
+        finger_count: Some(7),
+    };
+
     let width = Parameter { id: ParameterId(id()), name: "width".into(), value: 200.0, unit: ParameterUnit::Length };
     let tilt = Parameter { id: ParameterId(id()), name: "tilt".into(), value: 22.5, unit: ParameterUnit::Angle };
     let count = Parameter { id: ParameterId(id()), name: "dividers".into(), value: 3.0, unit: ParameterUnit::Number };
@@ -84,6 +97,7 @@ fn busy_document() -> Document {
         Edit::add(Item::Sketch(shapes)),
         Edit::add(Item::Panel(base)),
         Edit::add(Item::Panel(lid)),
+        Edit::add(Item::Joint(joint)),
         Edit::add(Item::Parameter(width)),
         Edit::add(Item::Parameter(tilt)),
         Edit::add(Item::Parameter(count)),
@@ -145,26 +159,41 @@ fn a_version_1_file_is_brought_up_to_date() {
 }
 
 #[test]
-fn the_file_layout_has_not_drifted_from_version_2() {
+fn a_version_2_file_still_opens() {
+    // Version 2 had no joints and no joint clearance.
+    assert!(!V2_FIXTURE.contains("joint"));
+    let doc = file::from_json(V2_FIXTURE).unwrap();
+    assert!(doc.joints.is_empty());
+    assert_eq!(doc.materials[0].joint_clearance, 0.0);
+    // Both old fixtures hold the same design.
+    assert_eq!(doc, file::from_json(V1_FIXTURE).unwrap());
+    assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
+}
+
+#[test]
+fn the_file_layout_has_not_drifted_from_version_3() {
     // If this fails, the layout changed: raise file::VERSION, add a migration
     // step, and add a new fixture. Do not edit the old ones.
-    let doc = file::from_json(V2_FIXTURE).unwrap();
+    let doc = file::from_json(V3_FIXTURE).unwrap();
     let mut written: Value = serde_json::from_str(&file::to_json(&doc).unwrap()).unwrap();
-    let mut fixture: Value = serde_json::from_str(V2_FIXTURE).unwrap();
+    let mut fixture: Value = serde_json::from_str(V3_FIXTURE).unwrap();
     for file in [&mut written, &mut fixture] {
         file.as_object_mut().unwrap().remove("app_version");
     }
     assert_eq!(written, fixture);
-    assert_eq!(file::VERSION, 2);
-    // Both fixtures hold the same design.
-    assert_eq!(doc, file::from_json(V1_FIXTURE).unwrap());
+    assert_eq!(file::VERSION, 3);
+    // The fixture holds a box with what the user chose for two of its joints.
+    assert_eq!(doc.panels.len(), 5);
+    assert_eq!(doc.materials[0].joint_clearance, 0.05);
+    let kinds: Vec<(JointKind, Option<u32>)> = doc.joints.iter().map(|j| (j.kind, j.finger_count)).collect();
+    assert_eq!(kinds, [(JointKind::Finger, Some(5)), (JointKind::Butt, None)]);
 }
 
 #[test]
 fn a_file_from_a_newer_app_is_refused_with_a_clear_message() {
-    let newer = V2_FIXTURE.replacen("\"version\": 2", "\"version\": 3", 1);
+    let newer = V3_FIXTURE.replacen("\"version\": 3", "\"version\": 4", 1);
     let problem = file::from_json(&newer).unwrap_err();
-    assert!(matches!(problem, FileError::NewerVersion { found: 3, supported: 2 }));
+    assert!(matches!(problem, FileError::NewerVersion { found: 4, supported: 3 }));
     assert!(problem.to_string().contains("Update Box CAD"));
 }
 

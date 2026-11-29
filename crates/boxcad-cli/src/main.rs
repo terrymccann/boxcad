@@ -205,8 +205,8 @@ fn info(path: &Path) -> Outcome {
     println!("  materials: {}", doc.materials.len());
     for m in &doc.materials {
         println!(
-            "    {}: {} mm thick, kerf {} mm, sheet {} × {} mm",
-            m.name, m.thickness, m.kerf, m.sheet.width, m.sheet.length
+            "    {}: {} mm thick, kerf {} mm, joint clearance {} mm, sheet {} × {} mm",
+            m.name, m.thickness, m.kerf, m.joint_clearance, m.sheet.width, m.sheet.length
         );
     }
     println!("  sketches: {}", doc.sketches.len());
@@ -232,6 +232,18 @@ fn info(path: &Path) -> Outcome {
                     view.thickness
                 ),
             }
+        }
+    }
+    println!("  joints: {}", scene.joints.len());
+    for j in &scene.joints {
+        let made = match j.kind {
+            boxcad_core::JointKind::Finger => format!("{} fingers, each {:.2} mm", j.finger_count, j.finger_width),
+            boxcad_core::JointKind::Butt => "butt".to_owned(),
+        };
+        let chosen = if j.chosen { ", as chosen" } else { "" };
+        println!("    {} into {}: {:.2} mm long, {made}{chosen}", j.names[0], j.names[1], j.length);
+        if let Some(problem) = &j.problem {
+            println!("      {problem}");
         }
     }
     println!("  parameters: {}", doc.parameters.len());

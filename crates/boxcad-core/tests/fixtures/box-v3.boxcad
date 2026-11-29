@@ -1,0 +1,449 @@
+{
+  "format": "boxcad-project",
+  "version": 3,
+  "app_version": "0.1.0-beta.1",
+  "document": {
+    "name": "Untitled",
+    "display_units": "mm",
+    "materials": [
+      {
+        "id": 1,
+        "name": "Birch ply",
+        "thickness": 3.0,
+        "kerf": 0.15,
+        "sheet": {
+          "width": 600.0,
+          "length": 400.0
+        },
+        "grain": "none",
+        "joint_clearance": 0.05
+      }
+    ],
+    "sketches": [
+      {
+        "id": 2,
+        "name": "Floor outline",
+        "plane": {
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            1.0,
+            0.0
+          ]
+        },
+        "entities": [
+          {
+            "id": 3,
+            "type": "line",
+            "from": [
+              0.0,
+              0.0
+            ],
+            "to": [
+              200.0,
+              0.0
+            ]
+          },
+          {
+            "id": 4,
+            "type": "line",
+            "from": [
+              200.0,
+              0.0
+            ],
+            "to": [
+              200.0,
+              120.0
+            ]
+          },
+          {
+            "id": 5,
+            "type": "line",
+            "from": [
+              200.0,
+              120.0
+            ],
+            "to": [
+              0.0,
+              120.0
+            ]
+          },
+          {
+            "id": 6,
+            "type": "line",
+            "from": [
+              0.0,
+              120.0
+            ],
+            "to": [
+              0.0,
+              0.0
+            ]
+          }
+        ]
+      },
+      {
+        "id": 8,
+        "name": "Front wall outline",
+        "plane": {
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "entities": [
+          {
+            "id": 9,
+            "type": "line",
+            "from": [
+              0.0,
+              3.0
+            ],
+            "to": [
+              200.0,
+              3.0
+            ]
+          },
+          {
+            "id": 10,
+            "type": "line",
+            "from": [
+              200.0,
+              3.0
+            ],
+            "to": [
+              200.0,
+              80.0
+            ]
+          },
+          {
+            "id": 11,
+            "type": "line",
+            "from": [
+              200.0,
+              80.0
+            ],
+            "to": [
+              0.0,
+              80.0
+            ]
+          },
+          {
+            "id": 12,
+            "type": "line",
+            "from": [
+              0.0,
+              80.0
+            ],
+            "to": [
+              0.0,
+              3.0
+            ]
+          }
+        ]
+      },
+      {
+        "id": 14,
+        "name": "Back wall outline",
+        "plane": {
+          "origin": [
+            0.0,
+            120.0,
+            0.0
+          ],
+          "x_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "entities": [
+          {
+            "id": 15,
+            "type": "line",
+            "from": [
+              0.0,
+              3.0
+            ],
+            "to": [
+              200.0,
+              3.0
+            ]
+          },
+          {
+            "id": 16,
+            "type": "line",
+            "from": [
+              200.0,
+              3.0
+            ],
+            "to": [
+              200.0,
+              80.0
+            ]
+          },
+          {
+            "id": 17,
+            "type": "line",
+            "from": [
+              200.0,
+              80.0
+            ],
+            "to": [
+              0.0,
+              80.0
+            ]
+          },
+          {
+            "id": 18,
+            "type": "line",
+            "from": [
+              0.0,
+              80.0
+            ],
+            "to": [
+              0.0,
+              3.0
+            ]
+          }
+        ]
+      },
+      {
+        "id": 20,
+        "name": "Left wall outline",
+        "plane": {
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "entities": [
+          {
+            "id": 21,
+            "type": "line",
+            "from": [
+              3.0,
+              3.0
+            ],
+            "to": [
+              117.0,
+              3.0
+            ]
+          },
+          {
+            "id": 22,
+            "type": "line",
+            "from": [
+              117.0,
+              3.0
+            ],
+            "to": [
+              117.0,
+              80.0
+            ]
+          },
+          {
+            "id": 23,
+            "type": "line",
+            "from": [
+              117.0,
+              80.0
+            ],
+            "to": [
+              3.0,
+              80.0
+            ]
+          },
+          {
+            "id": 24,
+            "type": "line",
+            "from": [
+              3.0,
+              80.0
+            ],
+            "to": [
+              3.0,
+              3.0
+            ]
+          }
+        ]
+      },
+      {
+        "id": 26,
+        "name": "Right wall outline",
+        "plane": {
+          "origin": [
+            200.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "entities": [
+          {
+            "id": 27,
+            "type": "line",
+            "from": [
+              3.0,
+              3.0
+            ],
+            "to": [
+              117.0,
+              3.0
+            ]
+          },
+          {
+            "id": 28,
+            "type": "line",
+            "from": [
+              117.0,
+              3.0
+            ],
+            "to": [
+              117.0,
+              80.0
+            ]
+          },
+          {
+            "id": 29,
+            "type": "line",
+            "from": [
+              117.0,
+              80.0
+            ],
+            "to": [
+              3.0,
+              80.0
+            ]
+          },
+          {
+            "id": 30,
+            "type": "line",
+            "from": [
+              3.0,
+              80.0
+            ],
+            "to": [
+              3.0,
+              3.0
+            ]
+          }
+        ]
+      }
+    ],
+    "panels": [
+      {
+        "id": 7,
+        "name": "Floor",
+        "sketch": 2,
+        "material": 1,
+        "thickness_side": "positive"
+      },
+      {
+        "id": 13,
+        "name": "Front wall",
+        "sketch": 8,
+        "material": 1,
+        "thickness_side": "negative"
+      },
+      {
+        "id": 19,
+        "name": "Back wall",
+        "sketch": 14,
+        "material": 1,
+        "thickness_side": "positive"
+      },
+      {
+        "id": 25,
+        "name": "Left wall",
+        "sketch": 20,
+        "material": 1,
+        "thickness_side": "positive"
+      },
+      {
+        "id": 31,
+        "name": "Right wall",
+        "sketch": 26,
+        "material": 1,
+        "thickness_side": "negative"
+      }
+    ],
+    "joints": [
+      {
+        "id": 32,
+        "a": {
+          "panel": 25,
+          "edge": 24
+        },
+        "b": {
+          "panel": 13,
+          "edge": 12
+        },
+        "kind": "finger",
+        "finger_width": null,
+        "finger_count": 5
+      },
+      {
+        "id": 33,
+        "a": {
+          "panel": 19,
+          "edge": 15
+        },
+        "b": {
+          "panel": 7,
+          "edge": 5
+        },
+        "kind": "butt",
+        "finger_width": null,
+        "finger_count": null
+      }
+    ],
+    "parameters": [],
+    "next_id": 34
+  }
+}

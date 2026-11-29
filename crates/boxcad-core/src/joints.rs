@@ -1,0 +1,722 @@
+//! Joints: where panels meet, and what is cut into each so they hold together.
+//!
+//! The document says what the user drew: plain outlines, placed in space so
+//! that panels touch without overlapping. This module finds each place where
+//! one panel's edge ends against another's face, decides how the two are
+//! joined, and reshapes both flat outlines to suit. Nothing is cut in 3D.
+//!
+//! In a finger joint the panel that ends against the other grows tabs one
+//! thickness long, and the other loses notches to match, so the fingers of
+//! each fill the gaps of the other. The panel that carries on to the corner
+//! keeps the corner itself.
+
+use crate::id::{EntityId, PanelId};
+use crate::model::{Document, FEWEST_FINGERS, JointKind, ThicknessSide};
+use crate::outline::{Outline, outline};
+use crate::rect::{Rect, Side, rect_of, side_of};
+use serde::Serialize;
+
+/// Lengths closer than this, in millimeters, count as equal.
+const TOLERANCE: f64 = 1e-6;
+/// A finger is this many material thicknesses wide unless the joint says otherwise.
+pub const FINGER_WIDTH_IN_THICKNESSES: f64 = 3.0;
+
+/// How two panels meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Meeting {
+    /// Both end at a shared outside corner.
+    Corner,
+    /// One ends against the face of the other, away from its edges.
+    Tee,
+}
+
+/// A place where two panels meet, and how they are joined there.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JointView {
+    /// The panel whose edge ends against the other, then the other.
+    pub panels: [PanelId; 2],
+    pub names: [String; 2],
+    /// The edge of each panel's outline that lies along the joint.
+    pub edges: [Option<EntityId>; 2],
+    pub meeting: Meeting,
+    /// The joint as it is made. A finger joint that cannot be cut is made as a butt joint.
+    pub kind: JointKind,
+    /// Whether the user has chosen this joint's settings, or they are the app's.
+    pub chosen: bool,
+    /// The ends of the line the panels meet along, in space.
+    pub line: [[f64; 3]; 2],
+    /// How long that line is.
+    pub length: f64,
+    /// How many fingers there are, counting both panels', and how wide each is.
+    pub finger_count: u32,
+    pub finger_width: f64,
+    /// Why the joint could not be made as asked, if it could not.
+    pub problem: Option<String>,
+}
+
+/// Every panel's outline with its joints cut, and the joints themselves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Built {
+    /// One entry per panel, in the document's order.
+    pub outlines: Vec<(PanelId, Result<Outline, String>)>,
+    pub joints: Vec<JointView>,
+}
+
+impl Built {
+    /// A panel's outline with its joints cut.
+    pub fn outline(&self, panel: PanelId) -> Option<&Result<Outline, String>> {
+        self.outlines.iter().find(|(id, _)| *id == panel).map(|(_, o)| o)
+    }
+}
+
+/// A rectangular panel squared up with the world's axes: the space it fills
+/// and how its own x and y run.
+struct Slab {
+    id: PanelId,
+    name: String,
+    rect: Rect,
+    thickness: f64,
+    clearance: f64,
+    lo: [f64; 3],
+    hi: [f64; 3],
+    /// The world axis its thickness runs along.
+    normal: usize,
+    /// The world axis, and the direction along it, of its own x and of its own y.
+    axes: [(usize, f64); 2],
+    origin: [f64; 3],
+    /// Its four sides' edges.
+    edges: Vec<(Side, EntityId)>,
+    /// What its joints cut into each side.
+    features: Vec<Feature>,
+}
+
+/// A tab standing out from one side of a panel, or a notch cut into it.
+#[derive(Debug, Clone, Copy)]
+struct Feature {
+    side: Side,
+    /// Where it starts and ends along the side, in the panel's own x or y.
+    from: f64,
+    to: f64,
+    /// How far it stands out. A notch goes the other way and is negative.
+    out: f64,
+}
+
+/// Work out every joint in a document and the outlines they leave.
+pub fn build(document: &Document) -> Built {
+    let mut slabs: Vec<Option<Slab>> = document.panels.iter().map(|p| slab(document, p.id)).collect();
+    let mut joints = Vec::new();
+
+    for i in 0..slabs.len() {
+        for j in i + 1..slabs.len() {
+            let (Some(a), Some(b)) = (&slabs[i], &slabs[j]) else { continue };
+            // Whichever of the two ends against the other.
+            let found = meet(a, b).map(|m| (i, j, m)).or_else(|| meet(b, a).map(|m| (j, i, m)));
+            let Some((p, q, met)) = found else { continue };
+            let (ending, carrying) = (slabs[p].as_ref().expect("checked"), slabs[q].as_ref().expect("checked"));
+            let chosen = document.joint_between(ending.id, carrying.id);
+            let wanted = chosen.map_or(JointKind::Finger, |j| j.kind);
+            let mut view = JointView {
+                panels: [ending.id, carrying.id],
+                names: [ending.name.clone(), carrying.name.clone()],
+                edges: [edge_on(ending, met.ending_side), met.carrying_side.and_then(|s| edge_on(carrying, s))],
+                meeting: met.meeting,
+                kind: JointKind::Butt,
+                chosen: chosen.is_some(),
+                line: met.line,
+                length: met.to - met.from,
+                finger_count: 0,
+                finger_width: 0.0,
+                problem: None,
+            };
+            // Only corners are jointed so far; anything else stays a butt joint.
+            if wanted == JointKind::Finger && met.meeting == Meeting::Corner {
+                let thickest = ending.thickness.max(carrying.thickness);
+                match fingers(view.length, thickest, chosen.and_then(|j| j.finger_width), chosen.and_then(|j| j.finger_count)) {
+                    Ok(count) => {
+                        let (tabs, notches) = cut(ending, carrying, &met, count);
+                        if clashes(ending, &tabs) || clashes(carrying, &notches) {
+                            view.problem = Some("Another joint already uses part of this edge".into());
+                        } else {
+                            view.kind = JointKind::Finger;
+                            view.finger_count = count;
+                            view.finger_width = view.length / f64::from(count);
+                            slabs[p].as_mut().expect("checked").features.extend(tabs);
+                            slabs[q].as_mut().expect("checked").features.extend(notches);
+                        }
+                    }
+                    Err(problem) => view.problem = Some(problem),
+                }
+            }
+            joints.push(view);
+        }
+    }
+
+    let outlines = document
+        .panels
+        .iter()
+        .zip(&slabs)
+        .map(|(panel, slab)| {
+            let built = match slab {
+                Some(slab) => Ok(Outline { outer: shaped(&slab.rect, &slab.features), holes: Vec::new() }),
+                // A panel that is not a squared-up rectangle is left as drawn.
+                None => match document.sketch(panel.sketch) {
+                    Some(sketch) => outline(sketch).map_err(|e| e.to_string()),
+                    None => Err("its outline is missing".to_owned()),
+                },
+            };
+            (panel.id, built)
+        })
+        .collect();
+    Built { outlines, joints }
+}
+
+/// How many fingers a joint `length` long gets, counting both panels'. An
+/// asked-for count is used as given; otherwise the count that brings each
+/// finger nearest the asked-for width, or three thicknesses.
+pub fn fingers(length: f64, thickness: f64, width: Option<f64>, count: Option<u32>) -> Result<u32, String> {
+    let fewest = f64::from(FEWEST_FINGERS);
+    if length < fewest * thickness - TOLERANCE {
+        return Err("This edge is too short for fingers as wide as the material is thick".into());
+    }
+    if let Some(count) = count {
+        if length / f64::from(count) < thickness - TOLERANCE {
+            return Err("That many fingers would each be narrower than the material is thick".into());
+        }
+        return Ok(count);
+    }
+    let aim = width.unwrap_or(FINGER_WIDTH_IN_THICKNESSES * thickness).max(thickness);
+    // The odd counts either side of the ideal; take the one whose fingers are nearer the aim.
+    let ideal = (length / aim).max(fewest);
+    let below = ((ideal.floor() as u32).saturating_sub(1) | 1).max(FEWEST_FINGERS);
+    let above = below + 2;
+    let off = |n: u32| (length / f64::from(n) - aim).abs();
+    let mut count = if off(above) < off(below) { above } else { below };
+    while count > FEWEST_FINGERS && length / f64::from(count) < thickness - TOLERANCE {
+        count -= 2;
+    }
+    Ok(count)
+}
+
+/// One meeting, seen from the panel that ends against the other.
+struct Met {
+    meeting: Meeting,
+    /// The world axis the joint runs along, and where it starts and ends on it.
+    along: usize,
+    from: f64,
+    to: f64,
+    /// The side of the ending panel that touches the other panel's face.
+    ending_side: Side,
+    /// At a corner, the side of the carrying panel the ending panel is flush with.
+    carrying_side: Option<Side>,
+    line: [[f64; 3]; 2],
+}
+
+/// Whether `p`'s edge ends against `q`'s face, and where.
+fn meet(p: &Slab, q: &Slab) -> Option<Met> {
+    if p.normal == q.normal {
+        return None;
+    }
+    let (kp, kq) = (p.normal, q.normal);
+    let along = 3 - kp - kq;
+    let near = |a: f64, b: f64| (a - b).abs() <= TOLERANCE;
+    // p stops at one of q's faces.
+    let above = near(p.lo[kq], q.hi[kq]);
+    let below = near(p.hi[kq], q.lo[kq]);
+    if !(above || below) {
+        return None;
+    }
+    // All of p's thickness lands on q.
+    if p.lo[kp] < q.lo[kp] - TOLERANCE || p.hi[kp] > q.hi[kp] + TOLERANCE {
+        return None;
+    }
+    let (from, to) = (p.lo[along].max(q.lo[along]), p.hi[along].min(q.hi[along]));
+    if to - from <= TOLERANCE {
+        return None;
+    }
+    let (flush_low, flush_high) = (near(p.lo[kp], q.lo[kp]), near(p.hi[kp], q.hi[kp]));
+    let meeting = if flush_low || flush_high { Meeting::Corner } else { Meeting::Tee };
+    let ending_side = side_facing(p, kq, below);
+    let carrying_side = (meeting == Meeting::Corner).then(|| side_facing(q, kp, flush_high));
+
+    let mut start = [0.0; 3];
+    start[kq] = (q.lo[kq] + q.hi[kq]) / 2.0;
+    start[kp] = (p.lo[kp] + p.hi[kp]) / 2.0;
+    let mut end = start;
+    start[along] = from;
+    end[along] = to;
+    Some(Met { meeting, along, from, to, ending_side, carrying_side, line: [start, end] })
+}
+
+/// The side of a panel that faces along a world axis, toward its high end or its low end.
+fn side_facing(slab: &Slab, axis: usize, high: bool) -> Side {
+    let own = if slab.axes[0].0 == axis { 0 } else { 1 };
+    let toward_max = high == (slab.axes[own].1 > 0.0);
+    match (own, toward_max) {
+        (0, true) => Side::MaxX,
+        (0, false) => Side::MinX,
+        (_, true) => Side::MaxY,
+        (_, false) => Side::MinY,
+    }
+}
+
+fn edge_on(slab: &Slab, side: Side) -> Option<EntityId> {
+    slab.edges.iter().find(|(s, _)| *s == side).map(|(_, id)| *id)
+}
+
+/// A stretch of a world axis, in a panel's own x or y, lowest first.
+fn own_range(slab: &Slab, axis: usize, from: f64, to: f64) -> (f64, f64) {
+    let (_, direction) = slab.axes.iter().find(|(a, _)| *a == axis).expect("the joint runs along one of the panel's axes");
+    let own = |world: f64| direction * (world - slab.origin[axis]);
+    let (a, b) = (own(from), own(to));
+    (a.min(b), a.max(b))
+}
+
+/// The tabs a finger joint adds to the ending panel and the notches it cuts
+/// from the carrying one. Fingers are counted along the joint from one end;
+/// the ending panel has every second one, so the carrying panel has both ends.
+fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32) -> (Vec<Feature>, Vec<Feature>) {
+    let width = (met.to - met.from) / f64::from(count);
+    let carrying_side = met.carrying_side.expect("fingers are only cut at corners");
+    let mut tabs = Vec::new();
+    let mut notches = Vec::new();
+    for i in (1..count).step_by(2) {
+        let (from, to) = (met.from + width * f64::from(i), met.from + width * f64::from(i + 1));
+        let (a, b) = own_range(ending, met.along, from, to);
+        tabs.push(Feature { side: met.ending_side, from: a, to: b, out: carrying.thickness });
+        // The notch is as deep as the ending panel is thick, and wider than
+        // the tab by the carrying panel's clearance.
+        let (a, b) = own_range(carrying, met.along, from, to);
+        let ease = carrying.clearance / 2.0;
+        notches.push(Feature { side: carrying_side, from: a - ease, to: b + ease, out: -ending.thickness });
+    }
+    (tabs, notches)
+}
+
+/// Whether any of these features would overlap one already on the panel, or
+/// run off the end of its side.
+fn clashes(slab: &Slab, new: &[Feature]) -> bool {
+    new.iter().any(|f| {
+        let (low, high) = match f.side {
+            Side::MinY | Side::MaxY => (slab.rect.min[0], slab.rect.max[0]),
+            Side::MinX | Side::MaxX => (slab.rect.min[1], slab.rect.max[1]),
+        };
+        f.from <= low + TOLERANCE
+            || f.to >= high - TOLERANCE
+            || slab.features.iter().any(|old| old.side == f.side && old.from < f.to + TOLERANCE && f.from < old.to + TOLERANCE)
+    })
+}
+
+/// Turns a place along one side of a rectangle, and a distance out from that
+/// side, into a point.
+type OnSide = fn(&Rect, f64, f64) -> [f64; 2];
+
+/// A rectangle's outline, counter-clockwise from its lowest corner, with tabs
+/// and notches along its sides.
+fn shaped(rect: &Rect, features: &[Feature]) -> Vec<[f64; 2]> {
+    let ([x0, y0], [x1, y1]) = (rect.min, rect.max);
+    let mut points = Vec::with_capacity(4 + 4 * features.len());
+    // Each side in turn: where it starts, and how a place along it and a
+    // distance out from it become a point.
+    let sides: [(Side, [f64; 2], OnSide, bool); 4] = [
+        (Side::MinY, [x0, y0], |r, s, out| [s, r.min[1] - out], true),
+        (Side::MaxX, [x1, y0], |r, s, out| [r.max[0] + out, s], true),
+        (Side::MaxY, [x1, y1], |r, s, out| [s, r.max[1] + out], false),
+        (Side::MinX, [x0, y1], |r, s, out| [r.min[0] - out, s], false),
+    ];
+    for (side, corner, at, rising) in sides {
+        points.push(corner);
+        let mut on_side: Vec<&Feature> = features.iter().filter(|f| f.side == side).collect();
+        on_side.sort_by(|a, b| a.from.total_cmp(&b.from));
+        if !rising {
+            on_side.reverse();
+        }
+        for f in on_side {
+            let (first, last) = if rising { (f.from, f.to) } else { (f.to, f.from) };
+            points.extend([at(rect, first, 0.0), at(rect, first, f.out), at(rect, last, f.out), at(rect, last, 0.0)]);
+        }
+    }
+    points
+}
+
+/// A panel as a slab, if it is a rectangle squared up with the world's axes.
+fn slab(document: &Document, id: PanelId) -> Option<Slab> {
+    let panel = document.panel(id)?;
+    let sketch = document.sketch(panel.sketch)?;
+    let material = document.material(panel.material)?;
+    let rect = rect_of(sketch)?;
+    let plane = sketch.plane;
+    let axis_of = |v: [f64; 3]| {
+        let k = (0..3).find(|&k| (v[k].abs() - 1.0).abs() <= TOLERANCE)?;
+        (0..3).all(|i| i == k || v[i].abs() <= TOLERANCE).then_some((k, v[k].signum()))
+    };
+    let (x, y, n) = (axis_of(plane.x_axis)?, axis_of(plane.y_axis)?, axis_of(plane.normal())?);
+    let depth = match panel.thickness_side {
+        ThicknessSide::Positive => material.thickness,
+        ThicknessSide::Negative => -material.thickness,
+    };
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for (px, py, pz) in [(rect.min[0], rect.min[1], 0.0), (rect.max[0], rect.max[1], depth)] {
+        let mut point = plane.origin;
+        point[x.0] += x.1 * px;
+        point[y.0] += y.1 * py;
+        point[n.0] += n.1 * pz;
+        for k in 0..3 {
+            lo[k] = lo[k].min(point[k]);
+            hi[k] = hi[k].max(point[k]);
+        }
+    }
+    let edges = sketch.entities.iter().filter_map(|e| Some((side_of(sketch, e.id)?, e.id))).collect();
+    Some(Slab {
+        id,
+        name: panel.name.clone(),
+        rect,
+        thickness: material.thickness,
+        clearance: material.joint_clearance,
+        lo,
+        hi,
+        normal: n.0,
+        axes: [x, y],
+        origin: plane.origin,
+        edges,
+        features: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::History;
+    use crate::boxes::{BoxShape, FloorFit};
+    use crate::model::Plane;
+    use crate::outline::signed_area;
+    use crate::session::new_design;
+
+    fn boxed(w: f64, l: f64, h: f64, t: f64, floor: FloorFit) -> History {
+        let mut design = new_design();
+        let material = design.document().materials[0].id;
+        design.set_material_numbers(material, t, 0.15).unwrap();
+        design.add_box(BoxShape { a: [0.0, 0.0], b: [w, l], height: h, floor, raised: 0.0 }).unwrap();
+        design.end_stroke();
+        design
+    }
+
+    /// Whether a point is inside a polygon. Points are never tested on an edge.
+    fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
+        let mut within = false;
+        for i in 0..polygon.len() {
+            let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                within = !within;
+            }
+        }
+        within
+    }
+
+    /// How many panels fill a point in space, going by their jointed outlines.
+    fn panels_at(design: &History, built: &Built, point: [f64; 3]) -> usize {
+        let document = design.document();
+        document
+            .panels
+            .iter()
+            .filter(|panel| {
+                let sketch = document.sketch(panel.sketch).unwrap();
+                let t = document.material(panel.material).unwrap().thickness;
+                let (plane, n) = (sketch.plane, sketch.plane.normal());
+                let d = [0, 1, 2].map(|k| point[k] - plane.origin[k]);
+                let dot = |axis: [f64; 3]| d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                let depth = match panel.thickness_side {
+                    ThicknessSide::Positive => dot(n),
+                    ThicknessSide::Negative => -dot(n),
+                };
+                let outline = built.outline(panel.id).unwrap().as_ref().unwrap();
+                depth > 0.0 && depth < t && inside(&outline.outer, [dot(plane.x_axis), dot(plane.y_axis)])
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_jointed_box_fills_its_shell_exactly_once_everywhere() {
+        // Sample the whole box on a fine grid that never lands on a face. In
+        // the shell there must be exactly one panel; in the hollow, none. This
+        // covers every finger and the corners where three panels meet.
+        for floor in [FloorFit::Under, FloorFit::Inside] {
+            for (w, l, h, t) in [(60.0, 44.0, 30.0, 3.0), (40.0, 52.0, 26.0, 6.0), (31.0, 29.5, 17.0, 1.5), (90.0, 40.0, 40.0, 4.3)] {
+                let design = boxed(w, l, h, t, floor);
+                let built = build(design.document());
+                let step = 0.73;
+                let (mut x, mut wrong) = (0.11, 0);
+                while x < w {
+                    let mut y = 0.13;
+                    while y < l {
+                        let mut z = 0.17;
+                        while z < h {
+                            let hollow = x > t && x < w - t && y > t && y < l - t && z > t;
+                            let expected = usize::from(!hollow);
+                            if panels_at(&design, &built, [x, y, z]) != expected {
+                                wrong += 1;
+                            }
+                            z += step;
+                        }
+                        y += step;
+                    }
+                    x += step;
+                }
+                assert_eq!(wrong, 0, "{floor:?} {w}×{l}×{h} in {t} mm");
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_with_walls_on_its_floor_has_eight_finger_joints() {
+        let design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let built = build(design.document());
+        assert_eq!(built.joints.len(), 8);
+        assert!(built.joints.iter().all(|j| j.meeting == Meeting::Corner && j.kind == JointKind::Finger && !j.chosen && j.problem.is_none()));
+        let between = |p: &str, q: &str| built.joints.iter().find(|j| j.names == [p, q]).unwrap_or_else(|| panic!("no joint {p} / {q}"));
+        // The side walls end against the front and back walls; every wall ends on the floor.
+        let corner = between("Left wall", "Front wall");
+        assert_eq!((corner.length, corner.finger_count), (77.0, 9));
+        assert!((corner.finger_width - 77.0 / 9.0).abs() < 1e-12);
+        assert_eq!(corner.line, [[1.5, 1.5, 3.0], [1.5, 1.5, 80.0]]);
+        let foot = between("Front wall", "Floor");
+        assert_eq!((foot.length, foot.finger_count), (200.0, 23));
+        assert_eq!(between("Right wall", "Floor").length, 114.0);
+        // Each joint names the edge of each panel that lies along it.
+        assert!(built.joints.iter().all(|j| j.edges.iter().all(Option::is_some)));
+    }
+
+    #[test]
+    fn fingers_are_odd_in_number_near_three_thicknesses_wide_and_never_thinner_than_the_material() {
+        for thickness in [1.5, 3.0, 4.3, 6.0, 12.0] {
+            let mut length = 3.0 * thickness;
+            while length < 900.0 {
+                let count = fingers(length, thickness, None, None).unwrap();
+                let width = length / f64::from(count);
+                assert!(count >= 3 && count % 2 == 1, "{length} in {thickness}: {count}");
+                assert!(width >= thickness - 1e-9, "{length} in {thickness}: fingers {width} wide");
+                if length >= 15.0 * thickness {
+                    assert!((width / thickness - 3.0).abs() < 0.7, "{length} in {thickness}: fingers {width} wide");
+                }
+                length += 3.7;
+            }
+        }
+        assert_eq!(fingers(90.0, 3.0, None, None), Ok(11));
+        assert_eq!(fingers(90.0, 3.0, Some(15.0), None), Ok(7));
+        assert_eq!(fingers(90.0, 3.0, Some(0.5), None), Ok(29), "an aim narrower than the material is held to its thickness");
+        assert_eq!(fingers(90.0, 3.0, Some(500.0), None), Ok(3));
+        assert_eq!(fingers(90.0, 3.0, Some(15.0), Some(11)), Ok(11), "a count wins over a width");
+        assert!(fingers(8.9, 3.0, None, None).unwrap_err().contains("too short"));
+        assert!(fingers(90.0, 3.0, None, Some(31)).unwrap_err().contains("narrower than the material"));
+    }
+
+    #[test]
+    fn the_panel_that_carries_on_keeps_the_corners_and_tabs_are_one_thickness_long() {
+        let design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let built = build(design.document());
+        let outline = |name: &str| {
+            let panel = design.document().panels.iter().find(|p| p.name == name).unwrap();
+            built.outline(panel.id).unwrap().clone().unwrap().outer
+        };
+        let reach = |points: &[[f64; 2]]| {
+            let low = [0, 1].map(|k| points.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
+            let high = [0, 1].map(|k| points.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
+            (low, high)
+        };
+        // The floor only loses notches: it keeps its size and its four corners.
+        let floor = outline("Floor");
+        assert_eq!(reach(&floor), ([0.0, 0.0], [200.0, 120.0]));
+        for corner in [[0.0, 0.0], [200.0, 0.0], [200.0, 120.0], [0.0, 120.0]] {
+            assert!(floor.contains(&corner));
+        }
+        assert!(signed_area(&floor) < 200.0 * 120.0);
+        // A front wall grows tabs down into the floor and loses notches at each end.
+        let front = outline("Front wall");
+        assert_eq!(reach(&front), ([0.0, 0.0], [200.0, 80.0]));
+        // A side wall grows tabs at both ends and at its foot.
+        let left = outline("Left wall");
+        assert_eq!(reach(&left), ([0.0, 0.0], [120.0, 80.0]));
+        // Fingers neither add nor remove material overall: the five panels
+        // still hold exactly the shell's volume.
+        let total: f64 = ["Floor", "Front wall", "Back wall", "Left wall", "Right wall"].iter().map(|n| signed_area(&outline(n)) * 3.0).sum();
+        let shell = 200.0 * 120.0 * 80.0 - 194.0 * 114.0 * 77.0;
+        assert!((total - shell).abs() < 1e-6, "{total} vs {shell}");
+        // Every outline is a simple counter-clockwise loop of square corners.
+        for name in ["Floor", "Front wall", "Left wall"] {
+            let points = outline(name);
+            assert!(signed_area(&points) > 0.0);
+            for i in 0..points.len() {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                assert!((a[0] == b[0]) != (a[1] == b[1]), "{name}: an edge that is not square, or has no length");
+            }
+        }
+    }
+
+    #[test]
+    fn clearance_widens_the_notches_and_leaves_the_tabs_alone() {
+        let mut design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let area = |design: &History, name: &str| {
+            let built = build(design.document());
+            let panel = design.document().panels.iter().find(|p| p.name == name).unwrap();
+            signed_area(&built.outline(panel.id).unwrap().as_ref().unwrap().outer)
+        };
+        let (floor, left) = (area(&design, "Floor"), area(&design, "Left wall"));
+        let material = design.document().materials[0].id;
+        design.set_material_clearance(material, 0.1).unwrap();
+        // The floor has notches for four walls: 11 + 11 along its width and 6 + 6 along its length.
+        let notches = 2.0 * 11.0 + 2.0 * 6.0;
+        assert!((floor - area(&design, "Floor") - notches * 0.1 * 3.0).abs() < 1e-9);
+        // The left wall has only tabs.
+        assert_eq!(area(&design, "Left wall"), left);
+        assert_eq!(design.next_undo(), Some("Change joint clearance"));
+        assert_eq!(design.set_material_clearance(material, 1.5).unwrap_err().to_string(), "Joint clearance must be between -1 and 1 mm");
+        assert!(design.set_material_clearance(material, f64::NAN).is_err());
+        design.set_material_clearance(material, -0.05).unwrap();
+        assert!(area(&design, "Floor") > floor);
+    }
+
+    #[test]
+    fn a_joint_can_be_set_to_butt_or_given_a_finger_width_or_count_and_undone() {
+        let mut design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let (floor, front, back, left, right) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+        let joint = |design: &History, p: PanelId, q: PanelId| {
+            build(design.document()).joints.into_iter().find(|j| j.panels == [p, q]).unwrap()
+        };
+        let plain = build(design.document());
+
+        // Either order of the two panels names the joint.
+        design.set_joint(front, left, JointKind::Butt, None, None).unwrap();
+        let butt = joint(&design, left, front);
+        assert_eq!((butt.kind, butt.chosen, butt.finger_count), (JointKind::Butt, true, 0));
+        let record = design.document().joints[0].clone();
+        assert_eq!((record.a.panel, record.b.panel), (left, front));
+        assert!(record.a.edge.is_some() && record.b.edge.is_some());
+        // The other seven joints are untouched.
+        assert_eq!(build(design.document()).joints.iter().filter(|j| j.kind == JointKind::Finger).count(), 7);
+
+        design.set_joint(left, front, JointKind::Finger, Some(30.0), None).unwrap();
+        assert_eq!(joint(&design, left, front).finger_count, 3);
+        design.set_joint(left, front, JointKind::Finger, None, Some(5)).unwrap();
+        assert_eq!(joint(&design, left, front).finger_count, 5);
+        assert_eq!(design.document().joints.len(), 1, "one record per pair of panels");
+        // Asking for the same again is not an edit.
+        design.set_joint(left, front, JointKind::Finger, None, Some(5)).unwrap();
+        assert_eq!(design.undo_labels().filter(|l| *l == "Change joint").count(), 3);
+
+        // Refusals change nothing.
+        let before = design.document().clone();
+        assert_eq!(design.set_joint(left, front, JointKind::Finger, None, Some(4)).unwrap_err().to_string(), "Finger count must be an odd number, 3 or more");
+        assert_eq!(design.set_joint(left, front, JointKind::Finger, Some(0.0), None).unwrap_err().to_string(), "Finger width must be greater than zero");
+        assert_eq!(design.set_joint(left, right, JointKind::Butt, None, None).unwrap_err().to_string(), "Those two panels do not meet");
+        assert_eq!(design.document(), &before);
+        let _ = (floor, back);
+
+        // More fingers than fit is shown as a problem, and the joint is made butt.
+        design.set_joint(left, front, JointKind::Finger, None, Some(51)).unwrap();
+        let narrow = joint(&design, left, front);
+        assert_eq!(narrow.kind, JointKind::Butt);
+        assert!(narrow.problem.as_deref().unwrap().contains("narrower than the material"));
+        let warnings = crate::flat::flat(design.document()).warnings;
+        assert_eq!(warnings, ["Left wall and Front wall are butt-jointed. That many fingers would each be narrower than the material is thick"]);
+
+        for _ in 0..4 {
+            design.undo();
+        }
+        assert!(design.document().joints.is_empty());
+        assert_eq!(build(design.document()), plain);
+    }
+
+    #[test]
+    fn a_joint_follows_its_panels_and_goes_when_one_is_deleted() {
+        let mut design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let (floor, front, left) = (ids[0], ids[1], ids[3]);
+        design.set_joint(left, front, JointKind::Finger, None, Some(5)).unwrap();
+        design.set_joint(front, floor, JointKind::Butt, None, None).unwrap();
+
+        // Resizing the box keeps both choices.
+        let all: [PanelId; 5] = ids.clone().try_into().unwrap();
+        design.set_box(all, BoxShape { a: [0.0, 0.0], b: [300.0, 150.0], height: 120.0, floor: FloorFit::Under, raised: 0.0 }, false).unwrap();
+        let built = build(design.document());
+        let corner = built.joints.iter().find(|j| j.panels == [left, front]).unwrap();
+        assert_eq!((corner.finger_count, corner.length), (5, 117.0));
+        assert_eq!(built.joints.iter().find(|j| j.panels == [front, floor]).unwrap().kind, JointKind::Butt);
+
+        // The design saves and reopens with its joints.
+        let text = crate::file::to_json(design.document()).unwrap();
+        assert_eq!(&crate::file::from_json(&text).unwrap(), design.document());
+
+        // Deleting the front wall takes both of its joints' records, and undo brings them back.
+        let before = design.document().clone();
+        design.delete_panel(front).unwrap();
+        assert!(design.document().joints.is_empty());
+        assert_eq!(build(design.document()).joints.len(), 5);
+        design.undo();
+        assert_eq!(design.document(), &before);
+    }
+
+    #[test]
+    fn panels_that_only_come_close_are_not_jointed() {
+        let mut design = new_design();
+        design.add_panel([0.0, 0.0], [100.0, 60.0]).unwrap();
+        design.end_stroke();
+        // An upright panel beside the floor, flush with its edge, meets it at a corner.
+        design.add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [100.0, 40.0]).unwrap();
+        design.end_stroke();
+        let built = build(design.document());
+        assert_eq!(built.joints.len(), 1);
+        assert_eq!((built.joints[0].names.clone(), built.joints[0].meeting), (["Panel 1".to_owned(), "Panel 2".to_owned()], Meeting::Corner));
+        // One standing a millimeter away, and one lying parallel, meet nothing.
+        design.add_panel_on(Plane::facing_front(-10.0), [0.0, 0.0], [100.0, 40.0]).unwrap();
+        design.end_stroke();
+        design.add_panel([0.0, 200.0], [100.0, 260.0]).unwrap();
+        design.end_stroke();
+        assert_eq!(build(design.document()).joints.len(), 1);
+        // One standing in the middle of the floor meets it at a tee, which is not jointed yet.
+        let mut design = new_design();
+        design.add_panel([0.0, 0.0], [100.0, 60.0]).unwrap();
+        design.end_stroke();
+        let mut upright = Plane::facing_front(30.0);
+        upright.origin[2] = 3.0;
+        design.add_panel_on(upright, [10.0, 0.0], [90.0, 40.0]).unwrap();
+        let built = build(design.document());
+        assert_eq!((built.joints[0].meeting, built.joints[0].kind), (Meeting::Tee, JointKind::Butt));
+        assert_eq!(built.outline(design.document().panels[0].id).unwrap().as_ref().unwrap().outer.len(), 4);
+    }
+
+    #[test]
+    fn an_edge_too_short_for_fingers_is_butt_jointed_with_the_reason() {
+        let design = boxed(40.0, 40.0, 10.0, 3.0, FloorFit::Under);
+        let built = build(design.document());
+        // The corners are only 7 mm high: less than three thicknesses.
+        let corner = built.joints.iter().find(|j| j.names == ["Left wall", "Front wall"]).unwrap();
+        assert_eq!(corner.kind, JointKind::Butt);
+        assert_eq!(corner.problem.as_deref(), Some("This edge is too short for fingers as wide as the material is thick"));
+        assert_eq!(built.joints.iter().filter(|j| j.kind == JointKind::Finger).count(), 4);
+        assert_eq!(crate::flat::flat(design.document()).warnings.len(), 4);
+    }
+
+    #[test]
+    fn every_jointed_part_survives_kerf_compensation_at_its_full_size() {
+        for (t, kerf) in [(1.5, 0.1), (3.0, 0.15), (6.0, 0.3), (12.0, 0.2)] {
+            let mut design = boxed(200.0, 120.0, 80.0, t, FloorFit::Under);
+            let material = design.document().materials[0].id;
+            design.set_material_numbers(material, t, kerf).unwrap();
+            let flat = crate::flat::flat(design.document());
+            assert!(flat.warnings.is_empty(), "{t} mm: {:?}", flat.warnings);
+            let parts: Vec<_> = flat.sheets.iter().flat_map(|s| &s.parts).collect();
+            assert_eq!(parts.len(), 5);
+            // Tabs count toward a part's size: every wall is the full box height.
+            let sizes: Vec<[f64; 2]> = parts.iter().map(|p| p.size).collect();
+            assert_eq!(sizes, [[200.0, 120.0], [200.0, 80.0], [200.0, 80.0], [120.0, 80.0], [120.0, 80.0]]);
+            for part in parts {
+                assert_eq!(part.cuts.len(), 1);
+                let cut = &part.cuts[0];
+                let span = |k: usize| cut.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max) - cut.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+                assert!((span(0) - part.size[0] - kerf).abs() < 1e-6 && (span(1) - part.size[1] - kerf).abs() < 1e-6, "{}", part.name);
+            }
+        }
+    }
+}
