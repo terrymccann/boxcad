@@ -56,6 +56,9 @@ export interface JointView {
   /** How many fingers, counting both panels', and how wide each is. */
   finger_count: number;
   finger_width: number;
+  /** The finger width and count the user asked for, where they asked. */
+  asked_width: number | null;
+  asked_count: number | null;
   /** Why the joint could not be made as asked, if it could not. */
   problem: string | null;
 }
@@ -169,6 +172,9 @@ export const api = {
    */
   setJoint: (a: number, b: number, kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null) =>
     ask("set_joint", { a, b, kind, finger_width: fingerWidth, finger_count: fingerCount }),
+  /** Make the same choice for several joints at once, each named by its two panels. */
+  setJoints: (joints: [number, number][], kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null) =>
+    ask("set_joints", { joints, kind, finger_width: fingerWidth, finger_count: fingerCount }),
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
   /** Start drawing a rectangular panel between two corners, in the x and y of the plane it is drawn on. */
   addPanel: (plane: Plane, a: Vec2, b: Vec2) => ask("add_panel", { plane, a, b }),

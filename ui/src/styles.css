@@ -741,6 +741,12 @@ input {
   margin-top: 6px;
 }
 
+/* Many warnings scroll inside the card, so it never grows over the tool bar. */
+.flat-notes {
+  max-height: 148px;
+  overflow-y: auto;
+}
+
 .notice.good {
   background: var(--ok-bg);
   color: var(--ok-text);

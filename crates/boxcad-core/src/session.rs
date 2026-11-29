@@ -85,6 +85,15 @@ pub enum Request {
         #[serde(default)]
         finger_count: Option<u32>,
     },
+    /// Make the same choice for several joints at once, each named by its two panels.
+    SetJoints {
+        joints: Vec<[PanelId; 2]>,
+        kind: JointKind,
+        #[serde(default)]
+        finger_width: Option<f64>,
+        #[serde(default)]
+        finger_count: Option<u32>,
+    },
     /// The size of the sheets a material comes in, in millimeters.
     SetMaterialSheet { id: MaterialId, width: f64, length: f64 },
     SetDisplayUnits { units: DisplayUnits },
@@ -267,6 +276,9 @@ impl History {
             }
             Request::SetJoint { a, b, kind, finger_width, finger_count } => {
                 self.set_joint(a, b, kind, finger_width, finger_count)
+            }
+            Request::SetJoints { joints, kind, finger_width, finger_count } => {
+                self.set_joints(&joints, kind, finger_width, finger_count)
             }
             Request::SetMaterialSheet { id, width, length } => {
                 self.set_material_sheet(id, width, length).map_err(Into::into)
@@ -544,28 +556,56 @@ impl History {
         finger_width: Option<f64>,
         finger_count: Option<u32>,
     ) -> Result<(), SessionError> {
-        let document = self.document();
-        let built = crate::joints::build(document);
-        let met = built
-            .joints
-            .iter()
-            .find(|j| (j.panels == [a, b]) || (j.panels == [b, a]))
-            .ok_or(SessionError::NoSuchJoint)?;
-        let ends = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
-        let edit = match document.joint_between(a, b) {
-            Some(old) => {
-                let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count };
-                if &new == old {
-                    return Ok(());
+        self.choose_joints("Change joint", &[[a, b]], kind, finger_width, finger_count)
+    }
+
+    /// Make the same choice for several joints at once, as one undo step.
+    /// Each joint is named by its two panels, in either order.
+    pub fn set_joints(
+        &mut self,
+        joints: &[[PanelId; 2]],
+        kind: JointKind,
+        finger_width: Option<f64>,
+        finger_count: Option<u32>,
+    ) -> Result<(), SessionError> {
+        self.choose_joints("Change joints", joints, kind, finger_width, finger_count)
+    }
+
+    fn choose_joints(
+        &mut self,
+        label: &str,
+        joints: &[[PanelId; 2]],
+        kind: JointKind,
+        finger_width: Option<f64>,
+        finger_count: Option<u32>,
+    ) -> Result<(), SessionError> {
+        let built = crate::joints::build(self.document());
+        let mut edits = Vec::new();
+        for &[a, b] in joints {
+            let met = built
+                .joints
+                .iter()
+                .find(|j| (j.panels == [a, b]) || (j.panels == [b, a]))
+                .ok_or(SessionError::NoSuchJoint)?;
+            let ends = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
+            match self.document().joint_between(a, b).cloned() {
+                Some(old) => {
+                    let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count };
+                    if new != old {
+                        edits.push(Edit::Replace(Item::Joint(new)));
+                    }
                 }
-                Edit::Replace(Item::Joint(new))
+                None => {
+                    let id = JointId(self.allocate_id());
+                    edits.push(Edit::add(Item::Joint(Joint { id, a: ends[0], b: ends[1], kind, finger_width, finger_count })));
+                }
             }
-            None => {
-                let id = JointId(self.allocate_id());
-                Edit::add(Item::Joint(Joint { id, a: ends[0], b: ends[1], kind, finger_width, finger_count }))
-            }
-        };
-        Ok(self.apply("Change joint", edit)?)
+        }
+        match edits.len() {
+            0 => Ok(()),
+            1 => Ok(self.apply(label, edits.remove(0))?),
+            _ => Ok(self.apply(label, Edit::Group(edits))?),
+        }
     }
 
     /// Remove a panel, its outline if nothing else uses it, and anything

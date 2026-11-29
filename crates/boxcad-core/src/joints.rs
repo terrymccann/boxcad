@@ -21,6 +21,9 @@ const TOLERANCE: f64 = 1e-6;
 /// A finger is this many material thicknesses wide unless the joint says otherwise.
 pub const FINGER_WIDTH_IN_THICKNESSES: f64 = 3.0;
 
+/// Why a panel is too narrow to joint.
+pub const NARROW_RULE: &str = "under twice the material thickness";
+
 /// How two panels meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +54,9 @@ pub struct JointView {
     /// How many fingers there are, counting both panels', and how wide each is.
     pub finger_count: u32,
     pub finger_width: f64,
+    /// The finger width and count the user asked for, where they asked.
+    pub asked_width: Option<f64>,
+    pub asked_count: Option<u32>,
     /// Why the joint could not be made as asked, if it could not.
     pub problem: Option<String>,
 }
@@ -61,6 +67,8 @@ pub struct Built {
     /// One entry per panel, in the document's order.
     pub outlines: Vec<(PanelId, Result<Outline, String>)>,
     pub joints: Vec<JointView>,
+    /// The names of panels that meet others but are too narrow to joint.
+    pub too_narrow: Vec<String>,
 }
 
 impl Built {
@@ -91,6 +99,14 @@ struct Slab {
     features: Vec<Feature>,
 }
 
+impl Slab {
+    /// A panel narrower than twice its thickness cannot hold a tab one
+    /// thickness deep and have anything left, so it is not jointed.
+    fn too_narrow(&self) -> bool {
+        self.rect.width().min(self.rect.length()) < 2.0 * self.thickness - TOLERANCE
+    }
+}
+
 /// A tab standing out from one side of a panel, or a notch cut into it.
 #[derive(Debug, Clone, Copy)]
 struct Feature {
@@ -106,6 +122,7 @@ struct Feature {
 pub fn build(document: &Document) -> Built {
     let mut slabs: Vec<Option<Slab>> = document.panels.iter().map(|p| slab(document, p.id)).collect();
     let mut joints = Vec::new();
+    let mut too_narrow: Vec<String> = Vec::new();
 
     for i in 0..slabs.len() {
         for j in i + 1..slabs.len() {
@@ -127,12 +144,23 @@ pub fn build(document: &Document) -> Built {
                 length: met.to - met.from,
                 finger_count: 0,
                 finger_width: 0.0,
+                asked_width: chosen.and_then(|j| j.finger_width),
+                asked_count: chosen.and_then(|j| j.finger_count),
                 problem: None,
             };
             // Only corners are jointed so far; anything else stays a butt joint.
             if wanted == JointKind::Finger && met.meeting == Meeting::Corner {
                 let thickest = ending.thickness.max(carrying.thickness);
-                match fingers(view.length, thickest, chosen.and_then(|j| j.finger_width), chosen.and_then(|j| j.finger_count)) {
+                let count = match [ending, carrying].into_iter().find(|s| s.too_narrow()) {
+                    Some(narrow) => {
+                        if !too_narrow.contains(&narrow.name) {
+                            too_narrow.push(narrow.name.clone());
+                        }
+                        Err(format!("{} is too narrow to joint: {NARROW_RULE}", narrow.name))
+                    }
+                    None => fingers(view.length, thickest, view.asked_width, view.asked_count),
+                };
+                match count {
                     Ok(count) => {
                         let (tabs, notches) = cut(ending, carrying, &met, count);
                         if clashes(ending, &tabs) || clashes(carrying, &notches) {
@@ -168,7 +196,7 @@ pub fn build(document: &Document) -> Built {
             (panel.id, built)
         })
         .collect();
-    Built { outlines, joints }
+    Built { outlines, joints, too_narrow }
 }
 
 /// How many fingers a joint `length` long gets, counting both panels'. An
@@ -696,6 +724,79 @@ mod tests {
         assert_eq!(corner.problem.as_deref(), Some("This edge is too short for fingers as wide as the material is thick"));
         assert_eq!(built.joints.iter().filter(|j| j.kind == JointKind::Finger).count(), 4);
         assert_eq!(crate::flat::flat(design.document()).warnings.len(), 4);
+    }
+
+    #[test]
+    fn a_panel_narrower_than_twice_its_thickness_is_not_jointed_and_says_so() {
+        // Walls 5 mm high in 3 mm material: under two thicknesses.
+        let design = boxed(100.0, 80.0, 8.0, 3.0, FloorFit::Under);
+        let built = build(design.document());
+        assert_eq!(built.joints.len(), 8);
+        assert!(built.joints.iter().all(|j| j.kind == JointKind::Butt));
+        let foot = built.joints.iter().find(|j| j.names == ["Front wall", "Floor"]).unwrap();
+        assert_eq!(foot.problem.as_deref(), Some("Front wall is too narrow to joint: under twice the material thickness"));
+        // Nothing is cut into any panel, and the flat parts say why, once.
+        assert!(built.outlines.iter().all(|(_, o)| o.as_ref().unwrap().outer.len() == 4));
+        let warnings = crate::flat::flat(design.document()).warnings;
+        assert_eq!(warnings, ["Front wall, Back wall, Left wall and Right wall are too narrow to joint: under twice the material thickness"]);
+        // One narrow panel is named on its own.
+        let mut one = new_design();
+        one.add_panel([0.0, 0.0], [100.0, 60.0]).unwrap();
+        one.end_stroke();
+        one.add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [100.0, 5.0]).unwrap();
+        assert_eq!(crate::flat::flat(one.document()).warnings, ["Panel 2 is too narrow to joint: under twice the material thickness"]);
+
+        // At exactly two thicknesses a wall is jointed; a hair under, it is not.
+        for (height, jointed) in [(9.0, true), (8.99, false)] {
+            let design = boxed(100.0, 80.0, height, 3.0, FloorFit::Under);
+            let built = build(design.document());
+            let foot = built.joints.iter().find(|j| j.names == ["Front wall", "Floor"]).unwrap();
+            assert_eq!(foot.kind == JointKind::Finger, jointed, "walls {} mm high", height - 3.0);
+        }
+        // A panel the user made butt by choice carries no warning.
+        let mut design = boxed(100.0, 80.0, 40.0, 3.0, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        design.set_joint(ids[1], ids[0], JointKind::Butt, None, None).unwrap();
+        assert!(crate::flat::flat(design.document()).warnings.is_empty());
+    }
+
+    #[test]
+    fn one_choice_can_be_given_to_many_joints_as_one_undo_step() {
+        let mut design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let (floor, front, left) = (ids[0], ids[1], ids[3]);
+        design.set_joint(left, front, JointKind::Finger, Some(15.0), None).unwrap();
+        let view = build(design.document()).joints.into_iter().find(|j| j.panels == [left, front]).unwrap();
+        assert_eq!((view.asked_width, view.asked_count, view.finger_count), (Some(15.0), None, 5));
+
+        // Every joint on the floor.
+        let on_floor: Vec<[PanelId; 2]> = build(design.document()).joints.iter().filter(|j| j.panels.contains(&floor)).map(|j| j.panels).collect();
+        assert_eq!(on_floor.len(), 4);
+        design.set_joints(&on_floor, JointKind::Finger, Some(15.0), None).unwrap();
+        assert_eq!(design.next_undo(), Some("Change joints"));
+        let built = build(design.document());
+        let counts: Vec<u32> = built.joints.iter().filter(|j| j.panels.contains(&floor)).map(|j| j.finger_count).collect();
+        assert_eq!(counts, [13, 13, 7, 7]);
+        assert_eq!(design.document().joints.len(), 5);
+
+        // Every joint in the design, including ones already chosen.
+        let all: Vec<[PanelId; 2]> = built.joints.iter().map(|j| j.panels).collect();
+        design.set_joints(&all, JointKind::Butt, None, None).unwrap();
+        assert!(build(design.document()).joints.iter().all(|j| j.kind == JointKind::Butt && j.chosen));
+        assert_eq!(design.document().joints.len(), 8);
+        // The same again is not an edit; one bad pair refuses the lot.
+        design.set_joints(&all, JointKind::Butt, None, None).unwrap();
+        assert_eq!(design.undo_labels().filter(|l| *l == "Change joints").count(), 2);
+        let before = design.document().clone();
+        let mut bad = all.clone();
+        bad.push([ids[3], ids[4]]);
+        assert_eq!(design.set_joints(&bad, JointKind::Finger, None, None).unwrap_err().to_string(), "Those two panels do not meet");
+        assert_eq!(design.document(), &before);
+
+        design.undo();
+        assert_eq!(build(design.document()).joints.iter().filter(|j| j.kind == JointKind::Butt).count(), 0);
+        design.undo();
+        assert_eq!(design.document().joints.len(), 1);
     }
 
     #[test]

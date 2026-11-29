@@ -39,8 +39,13 @@ Finger again hands both back to the app.
 
 A joint that cannot be cut as asked is made as a butt joint, and the reason is
 shown in the joint's card and listed with the flat parts. The reasons so far:
-the edge is shorter than three thicknesses, or the count asked for would make
-fingers narrower than the material is thick.
+the edge is shorter than three thicknesses, the count asked for would make
+fingers narrower than the material is thick, or one of the panels is narrower
+than twice its material's thickness. A panel that narrow cannot hold a tab one
+thickness deep and have anything left, so none of its joints are cut.
+
+The joint card can also give one joint's settings to every joint on either of
+its panels, or to every joint in the design, as a single undo step.
 
 Joint clearance is a number on the material. It widens every notch by that
 much and leaves the tabs alone. Zero cuts tabs and notches the same size, which
