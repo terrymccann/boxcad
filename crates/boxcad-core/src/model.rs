@@ -67,21 +67,33 @@ pub struct Plane {
 impl Plane {
     /// The ground: the XY plane through the origin, with Z up as its normal.
     pub fn ground() -> Self {
-        Plane { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] }
+        Plane {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+        }
     }
 
     /// An upright plane seen from the front, `y` millimeters back from the
     /// origin. Its x runs along the world's X and its y runs straight up, so
     /// it faces the front: its normal is the world's −Y.
     pub fn facing_front(y: f64) -> Self {
-        Plane { origin: [0.0, y, 0.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 0.0, 1.0] }
+        Plane {
+            origin: [0.0, y, 0.0],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 0.0, 1.0],
+        }
     }
 
     /// An upright plane seen from the side, `x` millimeters along from the
     /// origin. Its x runs along the world's Y and its y runs straight up, so
     /// its normal is the world's +X.
     pub fn facing_side(x: f64) -> Self {
-        Plane { origin: [x, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], y_axis: [0.0, 0.0, 1.0] }
+        Plane {
+            origin: [x, 0.0, 0.0],
+            x_axis: [0.0, 1.0, 0.0],
+            y_axis: [0.0, 0.0, 1.0],
+        }
     }
 
     /// Whether the plane's numbers are real and its axes are unit length and
@@ -99,7 +111,11 @@ impl Plane {
     /// The direction the plane faces.
     pub fn normal(&self) -> [f64; 3] {
         let (a, b) = (self.x_axis, self.y_axis);
-        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
     }
 }
 
@@ -107,10 +123,21 @@ impl Plane {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Shape {
-    Line { from: [f64; 2], to: [f64; 2] },
+    Line {
+        from: [f64; 2],
+        to: [f64; 2],
+    },
     /// Runs counter-clockwise from `start_angle` to `end_angle`, in degrees.
-    Arc { center: [f64; 2], radius: f64, start_angle: f64, end_angle: f64 },
-    Circle { center: [f64; 2], radius: f64 },
+    Arc {
+        center: [f64; 2],
+        radius: f64,
+        start_angle: f64,
+        end_angle: f64,
+    },
+    Circle {
+        center: [f64; 2],
+        radius: f64,
+    },
 }
 
 /// One line, arc or circle in a sketch.
@@ -144,14 +171,27 @@ impl Sketch {
         entity_ids: [EntityId; 4],
     ) -> Self {
         let [x, y] = corner;
-        let points = [[x, y], [x + width, y], [x + width, y + length], [x, y + length]];
+        let points = [
+            [x, y],
+            [x + width, y],
+            [x + width, y + length],
+            [x, y + length],
+        ];
         let entities = (0..4)
             .map(|i| Entity {
                 id: entity_ids[i],
-                shape: Shape::Line { from: points[i], to: points[(i + 1) % 4] },
+                shape: Shape::Line {
+                    from: points[i],
+                    to: points[(i + 1) % 4],
+                },
             })
             .collect();
-        Sketch { id, name: name.into(), plane, entities }
+        Sketch {
+            id,
+            name: name.into(),
+            plane,
+            entities,
+        }
     }
 }
 
@@ -327,7 +367,11 @@ pub enum ModelError {
     #[error("two parameters are both named \"{0}\"")]
     DuplicateParameterName(String),
     #[error("{what} must be {rule}")]
-    BadNumber { what: String, rule: &'static str, value: f64 },
+    BadNumber {
+        what: String,
+        rule: &'static str,
+        value: f64,
+    },
     #[error("sketch \"{0}\" has a plane whose axes are not unit length and at right angles")]
     BadPlane(String),
     #[error("panel \"{panel}\" refers to sketch {sketch}, which does not exist")]
@@ -452,7 +496,10 @@ impl Document {
             claim(p.id.0)?;
             named(&p.name, "a panel")?;
             if self.sketch(p.sketch).is_none() {
-                return Err(ModelError::MissingSketch { panel: p.name.clone(), sketch: p.sketch });
+                return Err(ModelError::MissingSketch {
+                    panel: p.name.clone(),
+                    sketch: p.sketch,
+                });
             }
             if self.material(p.material).is_none() {
                 return Err(ModelError::MissingMaterial {
@@ -472,25 +519,40 @@ impl Document {
             if j.a.panel == j.b.panel {
                 return Err(ModelError::JointWithItself);
             }
-            if self.joints[..i].iter().any(|other| other.joins(j.a.panel, j.b.panel)) {
+            if self.joints[..i]
+                .iter()
+                .any(|other| other.joins(j.a.panel, j.b.panel))
+            {
                 return Err(ModelError::DuplicateJoint(j.a.panel, j.b.panel));
             }
             if let Some(width) = j.finger_width {
                 positive(width, || "Finger width".into())?;
             }
-            if j.finger_count.is_some_and(|n| n < FEWEST_FINGERS || n % 2 == 0) {
+            if j.finger_count
+                .is_some_and(|n| n < FEWEST_FINGERS || n % 2 == 0)
+            {
                 return Err(ModelError::BadFingerCount);
             }
         }
 
         for (i, a) in self.attachments.iter().enumerate() {
             claim(a.id.0)?;
-            let wall = self.panel(a.panel).ok_or(ModelError::AttachmentWithoutPanel(a.panel))?;
-            let floor = self.panel(a.to).ok_or(ModelError::AttachmentWithoutPanel(a.to))?;
-            if wall.id == floor.id || self.attachments[..i].iter().any(|other| other.panel == a.panel) {
+            let wall = self
+                .panel(a.panel)
+                .ok_or(ModelError::AttachmentWithoutPanel(a.panel))?;
+            let floor = self
+                .panel(a.to)
+                .ok_or(ModelError::AttachmentWithoutPanel(a.to))?;
+            if wall.id == floor.id
+                || self.attachments[..i]
+                    .iter()
+                    .any(|other| other.panel == a.panel)
+            {
                 return Err(ModelError::AttachedTwice(a.panel));
             }
-            let has_edge = self.sketch(floor.sketch).is_some_and(|s| s.entities.iter().any(|e| e.id == a.edge));
+            let has_edge = self
+                .sketch(floor.sketch)
+                .is_some_and(|s| s.entities.iter().any(|e| e.id == a.edge));
             if !has_edge {
                 return Err(ModelError::AttachmentWithoutEdge(a.to));
             }
@@ -503,7 +565,9 @@ impl Document {
                     return Err(ModelError::AttachmentWithoutPanel(panel));
                 }
             }
-            let twice = self.spans[..i].iter().any(|other| other.panel == span.panel)
+            let twice = self.spans[..i]
+                .iter()
+                .any(|other| other.panel == span.panel)
                 || self.attachments.iter().any(|a| a.panel == span.panel)
                 || span.between.contains(&span.panel)
                 || span.between[0] == span.between[1];
@@ -535,7 +599,11 @@ impl Document {
 }
 
 fn named(name: &str, what: &'static str) -> Result<(), ModelError> {
-    if name.trim().is_empty() { Err(ModelError::MissingName { what }) } else { Ok(()) }
+    if name.trim().is_empty() {
+        Err(ModelError::MissingName { what })
+    } else {
+        Ok(())
+    }
 }
 
 /// Parameter names will appear in expressions, so they are kept to identifiers.
@@ -549,7 +617,11 @@ fn finite(value: f64, what: impl Fn() -> String) -> Result<(), ModelError> {
     if value.is_finite() {
         Ok(())
     } else {
-        Err(ModelError::BadNumber { what: what(), rule: "a real number", value })
+        Err(ModelError::BadNumber {
+            what: what(),
+            rule: "a real number",
+            value,
+        })
     }
 }
 
@@ -557,7 +629,11 @@ fn positive(value: f64, what: impl Fn() -> String) -> Result<(), ModelError> {
     if value.is_finite() && value > 0.0 {
         Ok(())
     } else {
-        Err(ModelError::BadNumber { what: what(), rule: "greater than zero", value })
+        Err(ModelError::BadNumber {
+            what: what(),
+            rule: "greater than zero",
+            value,
+        })
     }
 }
 
@@ -565,10 +641,13 @@ fn not_negative(value: f64, what: impl Fn() -> String) -> Result<(), ModelError>
     if value.is_finite() && value >= 0.0 {
         Ok(())
     } else {
-        Err(ModelError::BadNumber { what: what(), rule: "zero or more", value })
+        Err(ModelError::BadNumber {
+            what: what(),
+            rule: "zero or more",
+            value,
+        })
     }
 }
-
 
 fn check_shape(shape: &Shape, sketch: &str) -> Result<(), ModelError> {
     let what = |part: &str| format!("{part} in sketch \"{sketch}\"");
@@ -583,7 +662,12 @@ fn check_shape(shape: &Shape, sketch: &str) -> Result<(), ModelError> {
             let length = (to[0] - from[0]).hypot(to[1] - from[1]);
             positive(length, || what("A line's length"))
         }
-        Shape::Arc { center, radius, start_angle, end_angle } => {
+        Shape::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+        } => {
             point(center, "An arc's center")?;
             positive(*radius, || what("An arc's radius"))?;
             finite(*start_angle, || what("An arc's start angle"))?;

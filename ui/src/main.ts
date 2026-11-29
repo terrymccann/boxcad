@@ -11,6 +11,7 @@ import { MaterialCard } from "./material-card";
 import { MoveCard } from "./move-card";
 import { PanelCard } from "./panel-card";
 import { PanelToolCard } from "./panel-tool-card";
+import { PartsCard } from "./parts-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
 import { BoxTool, DividerTool, JointTool, MoveTool, PanelTool, PushPullTool, WallsTool, type Sits, type ToolHost } from "./tools";
@@ -26,7 +27,14 @@ viewport.onCameraChange((camera) => cube.update(camera));
 
 /** The design as last shown, and what is selected in it. */
 let current: Snapshot | null = null;
+/** The one selected panel, if exactly one is selected: it is the one its card shows. */
 let selected: number | null = null;
+/** Every selected panel. */
+let selection: number[] = [];
+/** Whether the tool in use has a card of its own, which takes the selected panel's place. */
+let toolHasCard = false;
+/** Panels left out of the 3D view. This is how the design is looked at, not part of it. */
+const hiddenPanels = new Set<number>();
 /** The joint picked with the Joint tool, by its two panels. */
 let pickedJoint: [number, number] | null = null;
 
@@ -39,17 +47,24 @@ function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   wallsTool.sync(snapshot);
   moveTool.sync(snapshot);
   copyTool.sync(snapshot);
-  if (!snapshot.scene.panels.some((p) => p.id === selected)) selected = null;
+  selection = selection.filter((id) => snapshot.scene.panels.some((p) => p.id === id));
+  selected = selection.length === 1 ? selection[0] : null;
+  for (const id of [...hiddenPanels]) {
+    if (!snapshot.scene.panels.some((p) => p.id === id)) hiddenPanels.delete(id);
+  }
   viewport.show(snapshot.scene, { frame });
   // The panel a move tool has hold of is outlined like a selected one.
-  viewport.select(selected ?? moveTool.moving?.panel ?? copyTool.moving?.panel ?? null);
-  pills.update(snapshot, selected);
+  const held = moveTool.moving?.panel ?? copyTool.moving?.panel;
+  const group = (moveTool.moving?.count ?? 1) > 1;
+  viewport.select(held === undefined || group ? selection : [held]);
+  pills.update(snapshot, selected, selection.length);
+  partsCard.update(snapshot, selection, hiddenPanels);
   materialCard.update(snapshot);
   if (selected !== null) {
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
   }
-  panelCard.update(snapshot, selected, { focus: focusPanel });
+  panelCard.update(snapshot, toolHasCard ? null : selected, { focus: focusPanel });
   showJoint(snapshot);
   pills.setMaterialOpen(materialCard.open);
   flatCard.update(snapshot);
@@ -82,8 +97,20 @@ function pickJoint(panels: [number, number] | null) {
 }
 
 function select(panel: number | null, focusPanel = false) {
-  selected = panel;
+  selection = panel === null ? [] : [panel];
   if (current) show(current, { focusPanel });
+}
+
+/** Add a panel to the selection, or take it out. */
+function toggleSelected(panel: number) {
+  selection = selection.includes(panel) ? selection.filter((id) => id !== panel) : [...selection, panel];
+  if (current) show(current);
+}
+
+/** Delete everything selected, as one step. */
+async function deleteSelection() {
+  if (!selection.length) return;
+  await change(selection.length === 1 ? api.deletePanel(selection[0]) : api.deletePanels(selection));
 }
 
 /** Tell the user about something wrong, or clear the message with nothing. */
@@ -116,6 +143,7 @@ workspace.append(tag, hint);
 const toolHost: ToolHost = {
   viewport,
   snapshot: () => current!,
+  selection: () => selection,
   show: (snapshot) => show(snapshot),
   problem: notify,
   tag: (text, e) => {
@@ -165,7 +193,7 @@ for (const tool of [moveTool, copyTool]) {
   tool.onChange = (moving) => {
     if (!viewport.usingTool(tool)) return;
     moveCard.update(moving, current?.display_units ?? "mm");
-    viewport.select(moving?.panel ?? null);
+    viewport.select(moving && moving.count > 1 ? selection : moving ? [moving.panel] : selection);
   };
 }
 
@@ -198,8 +226,11 @@ function useTool(id: string | null) {
   const moving = entry?.tool === moveTool || entry?.tool === copyTool;
   const raising = entry?.tool === wallsTool;
   const dividing = entry?.tool === dividerTool;
-  if (drawingPanel || drawingBox || moving || raising || dividing) {
-    select(null);
+  toolHasCard = drawingPanel || drawingBox || moving || raising || dividing;
+  if (toolHasCard) {
+    // Move keeps the selection, so that several panels can be moved together.
+    if (moving && current) show(current);
+    else select(null);
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
     pills.setMaterialOpen(false);
@@ -216,12 +247,15 @@ function useTool(id: string | null) {
   dividerToolCard.setOpen(dividing, dividerTool.far);
   moveCard.update(null, current?.display_units ?? "mm");
   moveCard.setOpen(moving, entry?.tool === copyTool);
+  // With no tool card in the way, the selected panel's card comes back.
+  if (!toolHasCard && current) show(current);
 }
 
 const toolbar = new Toolbar(workspace, useTool);
 
 // With no tool in use, a click selects the panel under it, or nothing.
-viewport.onClick = (panel) => select(panel);
+// Shift adds to the selection, or takes away from it; so does the parts list's tick box.
+viewport.onClick = (panel, e) => (e.shiftKey && panel !== null ? toggleSelected(panel) : select(panel));
 
 // ---- Files -------------------------------------------------------------------
 
@@ -241,7 +275,9 @@ async function mayLeave(): Promise<boolean> {
 /** Put the open design away for another one, starting clean. */
 async function replaceDesign(request: () => Promise<Snapshot>) {
   useTool(null);
-  selected = null;
+  selection = [];
+  hiddenPanels.clear();
+  viewport.setHidden(hiddenPanels);
   show(await request(), { frame: true });
 }
 
@@ -316,6 +352,7 @@ const pills = new Pills(workspace, {
   versionInBrief: () => (version ? `Version ${version}` : ""),
   licenseInBrief: () => (current ? standingInBrief(current.license) : ""),
   toggleFlatParts: () => flatCard.setOpen(!flatCard.open),
+  toggleParts: () => partsCard.setOpen(!partsCard.open),
   exportAs: (format) => file(() => files.exportAs(format))(),
   undo: () => void change(api.undo()),
   redo: () => void change(api.redo()),
@@ -354,6 +391,19 @@ if (preview && !inApp) {
 }
 
 const flatCard = new FlatCard(workspace, (open) => pills.setFlatPartsOpen(open));
+const partsCard = new PartsCard(workspace, {
+  select: (id) => select(id),
+  toggle: toggleSelected,
+  rename: (id, name) => change(api.renamePanel(id, name)),
+  setHidden: (id, hidden) => {
+    if (hidden) hiddenPanels.add(id);
+    else hiddenPanels.delete(id);
+    viewport.setHidden(hiddenPanels);
+    if (current) show(current);
+  },
+  deleteSelected: deleteSelection,
+  toggled: (open) => pills.setPartsOpen(open),
+});
 pills.setFlatPartsOpen(flatCard.open);
 const materialCard = new MaterialCard(workspace, {
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
@@ -424,7 +474,8 @@ const panelCard = new PanelCard(workspace, {
   setDividerPlace: (id, distance, keepShare) => change(api.setDividerPlace(id, distance, keepShare)),
   delete: (id) => change(api.deletePanel(id)),
   closed: () => {
-    if (selected !== null) select(null);
+    // The card also closes when a second panel is selected; that is not a reason to drop the selection.
+    if (selected !== null && !toolHasCard) select(null);
   },
 });
 
@@ -447,9 +498,9 @@ window.addEventListener("keydown", (e) => {
     if (viewport.cancelDrag()) return;
     if (!hint.hidden) useTool(null);
     else if (!typing) select(null);
-  } else if ((e.key === "Delete" || e.key === "Backspace") && !typing && selected !== null) {
+  } else if ((e.key === "Delete" || e.key === "Backspace") && !typing && selection.length) {
     e.preventDefault();
-    void change(api.deletePanel(selected)).catch(notify);
+    void deleteSelection().catch(notify);
   }
 });
 

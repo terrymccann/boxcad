@@ -38,7 +38,10 @@ fn floor_of(document: &Document, id: PanelId) -> Option<Floor> {
     let panel = document.panel(id)?;
     let sketch = document.sketch(panel.sketch)?;
     let thickness = document.material(panel.material)?.thickness;
-    let level = Plane { origin: sketch.plane.origin, ..Plane::ground() };
+    let level = Plane {
+        origin: sketch.plane.origin,
+        ..Plane::ground()
+    };
     if sketch.plane != level {
         return None;
     }
@@ -48,8 +51,14 @@ fn floor_of(document: &Document, id: PanelId) -> Option<Floor> {
     };
     let rect = rect_of(sketch)?;
     let at = sketch.plane.origin;
-    let rect = Rect { min: [rect.min[0] + at[0], rect.min[1] + at[1]], max: [rect.max[0] + at[0], rect.max[1] + at[1]] };
-    Some(Floor { rect, top: at[2] + lift })
+    let rect = Rect {
+        min: [rect.min[0] + at[0], rect.min[1] + at[1]],
+        max: [rect.max[0] + at[0], rect.max[1] + at[1]],
+    };
+    Some(Floor {
+        rect,
+        top: at[2] + lift,
+    })
 }
 
 /// Whether a panel can carry walls: a rectangle lying level.
@@ -60,7 +69,11 @@ pub fn is_floor(document: &Document, id: PanelId) -> bool {
 /// How far a floor's upper face is above its underside.
 pub fn floor_depth(document: &Document, id: PanelId) -> Option<f64> {
     let panel = document.panel(id)?;
-    floor_of(document, id).map(|_| document.material(panel.material).map_or(0.0, |m| m.thickness))
+    floor_of(document, id).map(|_| {
+        document
+            .material(panel.material)
+            .map_or(0.0, |m| m.thickness)
+    })
 }
 
 /// Which side of its floor an attached wall stands on.
@@ -76,7 +89,11 @@ pub fn attachment_of(document: &Document, wall: PanelId) -> Option<&Attachment> 
 
 /// Where a wall belongs: the plane its outline is drawn on, the outline, and
 /// which way it thickens. `height` is how far it rises above the floor.
-pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> Option<(Plane, Rect, ThicknessSide)> {
+pub fn wall_place(
+    document: &Document,
+    attachment: &Attachment,
+    height: f64,
+) -> Option<(Plane, Rect, ThicknessSide)> {
     let floor = floor_of(document, attachment.to)?;
     let side = side_of_attachment(document, attachment)?;
     let ([x0, y0], [x1, y1]) = (floor.rect.min, floor.rect.max);
@@ -86,7 +103,9 @@ pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> 
         document
             .attachments
             .iter()
-            .filter(|other| other.to == attachment.to && side_of_attachment(document, other) == Some(wanted))
+            .filter(|other| {
+                other.to == attachment.to && side_of_attachment(document, other) == Some(wanted)
+            })
             .filter_map(|other| document.material(document.panel(other.panel)?.material))
             .map(|m| m.thickness)
             .fold(0.0, f64::max)
@@ -94,11 +113,32 @@ pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> 
     let (foot, head) = (floor.top, floor.top + height);
     use ThicknessSide::{Negative, Positive};
     Some(match side {
-        Side::MinY => (Plane::facing_front(y0), Rect { min: [x0, foot], max: [x1, head] }, Negative),
-        Side::MaxY => (Plane::facing_front(y1), Rect { min: [x0, foot], max: [x1, head] }, Positive),
+        Side::MinY => (
+            Plane::facing_front(y0),
+            Rect {
+                min: [x0, foot],
+                max: [x1, head],
+            },
+            Negative,
+        ),
+        Side::MaxY => (
+            Plane::facing_front(y1),
+            Rect {
+                min: [x0, foot],
+                max: [x1, head],
+            },
+            Positive,
+        ),
         Side::MinX | Side::MaxX => {
-            let rect = Rect { min: [y0 + thickness_on(Side::MinY), foot], max: [y1 - thickness_on(Side::MaxY), head] };
-            if side == Side::MinX { (Plane::facing_side(x0), rect, Positive) } else { (Plane::facing_side(x1), rect, Negative) }
+            let rect = Rect {
+                min: [y0 + thickness_on(Side::MinY), foot],
+                max: [y1 - thickness_on(Side::MaxY), head],
+            };
+            if side == Side::MinX {
+                (Plane::facing_side(x0), rect, Positive)
+            } else {
+                (Plane::facing_side(x1), rect, Negative)
+            }
         }
     })
 }
@@ -120,7 +160,9 @@ pub fn settle(document: &Document) -> Result<Vec<Edit>, AttachError> {
         }
         for edit in &edits {
             // These only replace sketches and panels that are there.
-            settled.apply(edit.clone()).map_err(|_| AttachError::FloorTooSmall)?;
+            settled
+                .apply(edit.clone())
+                .map_err(|_| AttachError::FloorTooSmall)?;
         }
         all.extend(edits);
     }
@@ -130,10 +172,16 @@ pub fn settle(document: &Document) -> Result<Vec<Edit>, AttachError> {
 fn settle_once(document: &Document) -> Result<Vec<Edit>, AttachError> {
     let mut edits = Vec::new();
     for attachment in &document.attachments {
-        let Some(panel) = document.panel(attachment.panel) else { continue };
-        let Some(sketch) = document.sketch(panel.sketch) else { continue };
+        let Some(panel) = document.panel(attachment.panel) else {
+            continue;
+        };
+        let Some(sketch) = document.sketch(panel.sketch) else {
+            continue;
+        };
         let Some(now) = rect_of(sketch) else { continue };
-        let Some((plane, rect, side)) = wall_place(document, attachment, now.length()) else { continue };
+        let Some((plane, rect, side)) = wall_place(document, attachment, now.length()) else {
+            continue;
+        };
         if rect.width() <= 0.0 {
             return Err(AttachError::FloorTooSmall);
         }
@@ -141,15 +189,26 @@ fn settle_once(document: &Document) -> Result<Vec<Edit>, AttachError> {
             edits.push(Edit::Replace(Item::Sketch(moved)));
         }
         if panel.thickness_side != side {
-            edits.push(Edit::Replace(Item::Panel(Panel { thickness_side: side, ..panel.clone() })));
+            edits.push(Edit::Replace(Item::Panel(Panel {
+                thickness_side: side,
+                ..panel.clone()
+            })));
         }
     }
     for span in &document.spans {
-        let Some(panel) = document.panel(span.panel) else { continue };
-        let Some(sketch) = document.sketch(panel.sketch) else { continue };
+        let Some(panel) = document.panel(span.panel) else {
+            continue;
+        };
+        let Some(sketch) = document.sketch(panel.sketch) else {
+            continue;
+        };
         let Some(now) = rect_of(sketch) else { continue };
-        let Some(room) = room_between(document, span.between, span.panel) else { continue };
-        let Some(thickness) = document.material(panel.material).map(|m| m.thickness) else { continue };
+        let Some(room) = room_between(document, span.between, span.panel) else {
+            continue;
+        };
+        let Some(thickness) = document.material(panel.material).map(|m| m.thickness) else {
+            continue;
+        };
         if room.far - room.near <= 0.0 || room.to - room.from < thickness {
             return Err(AttachError::NoRoomForDivider);
         }
@@ -158,7 +217,10 @@ fn settle_once(document: &Document) -> Result<Vec<Edit>, AttachError> {
             edits.push(Edit::Replace(Item::Sketch(moved)));
         }
         if panel.thickness_side != ThicknessSide::Positive {
-            edits.push(Edit::Replace(Item::Panel(Panel { thickness_side: ThicknessSide::Positive, ..panel.clone() })));
+            edits.push(Edit::Replace(Item::Panel(Panel {
+                thickness_side: ThicknessSide::Positive,
+                ..panel.clone()
+            })));
         }
     }
     Ok(edits)
@@ -195,31 +257,53 @@ impl Room {
     /// The plane and outline of a divider `height` high standing in the room.
     fn divider_place(&self, at: Along, thickness: f64, height: f64) -> (Plane, Rect) {
         let face = self.face(at, thickness);
-        let rect = Rect { min: [self.near, self.foot], max: [self.far, self.foot + height] };
+        let rect = Rect {
+            min: [self.near, self.foot],
+            max: [self.far, self.foot + height],
+        };
         // Either way the panel thickens toward the far end of the room from `face`.
-        if self.across == 1 { (Plane::facing_front(face + thickness), rect) } else { (Plane::facing_side(face), rect) }
+        if self.across == 1 {
+            (Plane::facing_front(face + thickness), rect)
+        } else {
+            (Plane::facing_side(face), rect)
+        }
     }
 }
 
 /// The room between two upright panels that face each other. `except` is the
 /// divider being placed, which does not count as part of the room's edges.
 pub fn room_between(document: &Document, between: [PanelId; 2], except: PanelId) -> Option<Room> {
-    let (a, b) = (solid_of(document, between[0])?, solid_of(document, between[1])?);
+    let (a, b) = (
+        solid_of(document, between[0])?,
+        solid_of(document, between[1])?,
+    );
     if a.normal != b.normal || a.normal == 2 {
         return None;
     }
     let (n, across) = (a.normal, 1 - a.normal);
     let (a, b) = if a.lo[n] <= b.lo[n] { (a, b) } else { (b, a) };
     let (near, far) = (a.hi[n], b.lo[n]);
-    let (mut from, mut to) = (a.lo[across].max(b.lo[across]), a.hi[across].min(b.hi[across]));
+    let (mut from, mut to) = (
+        a.lo[across].max(b.lo[across]),
+        a.hi[across].min(b.hi[across]),
+    );
     let (foot, top) = (a.lo[2].max(b.lo[2]), a.hi[2].min(b.hi[2]));
     // A wall standing across either end of the room takes its own thickness out of it.
     for other in &document.panels {
-        if other.id == except || between.contains(&other.id) || document.spans.iter().any(|s| s.panel == other.id) {
+        if other.id == except
+            || between.contains(&other.id)
+            || document.spans.iter().any(|s| s.panel == other.id)
+        {
             continue;
         }
-        let Some(wall) = solid_of(document, other.id) else { continue };
-        let crosses = wall.normal == across && wall.lo[n] < far && wall.hi[n] > near && wall.lo[2] < top && wall.hi[2] > foot;
+        let Some(wall) = solid_of(document, other.id) else {
+            continue;
+        };
+        let crosses = wall.normal == across
+            && wall.lo[n] < far
+            && wall.hi[n] > near
+            && wall.lo[2] < top
+            && wall.hi[2] > foot;
         if !crosses {
             continue;
         }
@@ -230,7 +314,15 @@ pub fn room_between(document: &Document, between: [PanelId; 2], except: PanelId)
             to = wall.lo[across];
         }
     }
-    Some(Room { across, near, far, from, to, foot, top })
+    Some(Room {
+        across,
+        near,
+        far,
+        from,
+        to,
+        foot,
+        top,
+    })
 }
 
 /// The span that holds a panel between two others, if it is an attached divider.
@@ -252,7 +344,13 @@ fn placed(sketch: &Sketch, plane: Plane, rect: Rect) -> Option<Sketch> {
 /// Returns the floor's new outline in the world's x and y, and the wall's new
 /// height. The wall cannot leave its edge: lifting it, sliding it along the
 /// edge or moving its foot does nothing.
-pub fn floor_for_wall(document: &Document, attachment: &Attachment, wanted: Rect, out: f64, least: f64) -> Option<(Rect, f64)> {
+pub fn floor_for_wall(
+    document: &Document,
+    attachment: &Attachment,
+    wanted: Rect,
+    out: f64,
+    least: f64,
+) -> Option<(Rect, f64)> {
     let floor = floor_of(document, attachment.to)?;
     let side = side_of_attachment(document, attachment)?;
     let wall = document.panel(attachment.panel)?;
@@ -289,7 +387,10 @@ pub fn floor_for_wall(document: &Document, attachment: &Attachment, wanted: Rect
 pub fn floor_redrawn(document: &Document, floor: PanelId, rect: Rect) -> Option<Sketch> {
     let sketch = document.sketch(document.panel(floor)?.sketch)?;
     let at = sketch.plane.origin;
-    let own = Rect { min: [rect.min[0] - at[0], rect.min[1] - at[1]], max: [rect.max[0] - at[0], rect.max[1] - at[1]] };
+    let own = Rect {
+        min: [rect.min[0] - at[0], rect.min[1] - at[1]],
+        max: [rect.max[0] - at[0], rect.max[1] - at[1]],
+    };
     reshaped(sketch, own)
 }
 

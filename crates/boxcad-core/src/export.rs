@@ -88,14 +88,23 @@ pub fn svg(sheet: &FlatSheet) -> String {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}">"#
     );
     let _ = writeln!(s, "  <title>{}</title>", escape(&describe(sheet)));
-    let _ = writeln!(s, r#"  <g id="cut" fill="none" stroke="{CUT_COLOR}" stroke-width="0.1">"#);
+    let _ = writeln!(
+        s,
+        r#"  <g id="cut" fill="none" stroke="{CUT_COLOR}" stroke-width="0.1">"#
+    );
     for part in &sheet.parts {
         let _ = writeln!(s, r#"    <g id="panel-{}">"#, part.panel);
         let _ = writeln!(s, "      <title>{}</title>", escape(&part.name));
         for path in &part.cuts {
             let mut d = String::new();
             for (i, p) in path.iter().enumerate() {
-                let _ = write!(d, "{}{} {} ", if i == 0 { "M" } else { "L" }, number(p[0]), number(sheet.length - p[1]));
+                let _ = write!(
+                    d,
+                    "{}{} {} ",
+                    if i == 0 { "M" } else { "L" },
+                    number(p[0]),
+                    number(sheet.length - p[1])
+                );
             }
             let _ = writeln!(s, r#"      <path d="{d}Z"/>"#);
         }
@@ -137,15 +146,25 @@ pub fn lbrn2(sheet: &FlatSheet) -> String {
             for p in path {
                 let _ = write!(vertices, "V{} {}c0x1c1x1", number(p[0]), number(p[1]));
             }
-            let _ = writeln!(s, r#"    <Shape Type="Path" CutIndex="{LIGHTBURN_CUT_LAYER}">"#);
+            let _ = writeln!(
+                s,
+                r#"    <Shape Type="Path" CutIndex="{LIGHTBURN_CUT_LAYER}">"#
+            );
             let _ = writeln!(s, "        <XForm>1 0 0 1 0 0</XForm>");
             let _ = writeln!(s, "        <VertList>{vertices}</VertList>");
             let _ = writeln!(s, "        <PrimList>LineClosed</PrimList>");
             let _ = writeln!(s, "    </Shape>");
         }
     }
-    let notes = format!("{} Set the Cut layer's speed and power for your laser before cutting.", describe(sheet));
-    let _ = writeln!(s, r#"    <Notes ShowOnLoad="1" Notes="{}"/>"#, escape(&notes));
+    let notes = format!(
+        "{} Set the Cut layer's speed and power for your laser before cutting.",
+        describe(sheet)
+    );
+    let _ = writeln!(
+        s,
+        r#"    <Notes ShowOnLoad="1" Notes="{}"/>"#,
+        escape(&notes)
+    );
     s.push_str("</LightBurnProject>\n");
     s
 }
@@ -168,11 +187,18 @@ fn describe(sheet: &FlatSheet) -> String {
 fn number(value: f64) -> String {
     let text = format!("{value:.4}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".to_owned() } else { text.to_owned() }
+    if text == "-0" {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 #[cfg(test)]
@@ -231,8 +257,14 @@ mod tests {
                     ] {
                         let [cw, cd] = extent(&points);
                         // Files carry four decimals, so allow a rounding step each side.
-                        assert!((cw - (w + kerf)).abs() < 2.1e-4, "{format:?} {w} × {d}, kerf {kerf}: {cw}");
-                        assert!((cd - (d + kerf)).abs() < 2.1e-4, "{format:?} {w} × {d}, kerf {kerf}: {cd}");
+                        assert!(
+                            (cw - (w + kerf)).abs() < 2.1e-4,
+                            "{format:?} {w} × {d}, kerf {kerf}: {cw}"
+                        );
+                        assert!(
+                            (cd - (d + kerf)).abs() < 2.1e-4,
+                            "{format:?} {w} × {d}, kerf {kerf}: {cd}"
+                        );
                     }
                 }
             }
@@ -251,7 +283,10 @@ mod tests {
         assert!(text.contains("already adjusted for a 0.15 mm kerf: leave kerf offset off"));
         assert_eq!(text.matches("<path").count(), 1);
         // The sheet's bottom-left is the SVG's bottom-left: the part sits near y = 400.
-        let lowest = svg_points(&text).iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+        let lowest = svg_points(&text)
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
         assert!((lowest - (400.0 - crate::flat::SPACING)).abs() < 1e-3);
     }
 
@@ -263,20 +298,29 @@ mod tests {
         let text = lbrn2(&flat.sheets[0]);
         assert!(text.contains(r#"FormatVersion="1""#) && text.contains(r#"MirrorY="False""#));
         assert_eq!(text.matches("<CutSetting").count(), 1);
-        assert_eq!(text.matches(r#"<Shape Type="Path" CutIndex="2">"#).count(), 1);
+        assert_eq!(
+            text.matches(r#"<Shape Type="Path" CutIndex="2">"#).count(),
+            1
+        );
         assert!(text.contains("<PrimList>LineClosed</PrimList>"));
         // Notes come after every shape, or LightBurn stops reading shapes.
         assert!(text.find("<Notes").unwrap() > text.rfind("</Shape>").unwrap());
         assert!(text.contains("Set the Cut layer's speed and power"));
         assert!(text.contains("leave kerf offset off in your laser software"));
         // y is up from the sheet's bottom-left corner.
-        let lowest = lbrn2_points(&text).iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let lowest = lbrn2_points(&text)
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::INFINITY, f64::min);
         assert!((lowest - crate::flat::SPACING).abs() < 1e-3);
     }
 
     #[test]
     fn names_are_escaped_and_numbers_are_tidy() {
-        assert_eq!(escape(r#"3 mm "clear" <acrylic> & co"#), "3 mm &quot;clear&quot; &lt;acrylic&gt; &amp; co");
+        assert_eq!(
+            escape(r#"3 mm "clear" <acrylic> & co"#),
+            "3 mm &quot;clear&quot; &lt;acrylic&gt; &amp; co"
+        );
         assert_eq!(number(3.0), "3");
         assert_eq!(number(0.15), "0.15");
         assert_eq!(number(200.075), "200.075");
@@ -286,17 +330,25 @@ mod tests {
 
     #[test]
     fn one_sheet_is_one_file_and_several_are_numbered() {
-        let folder = std::env::temp_dir().join(format!("boxcad-export-tests-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("boxcad-export-tests-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
 
         let mut h = new_design();
-        assert!(matches!(write(&flat(h.document()), &folder.join("box.svg"), Format::Svg), Err(ExportError::NothingToCut)));
+        assert!(matches!(
+            write(&flat(h.document()), &folder.join("box.svg"), Format::Svg),
+            Err(ExportError::NothingToCut)
+        ));
 
         h.add_panel([0.0, 0.0], [200.0, 120.0]).unwrap();
         h.end_stroke();
         let files = write(&flat(h.document()), &folder.join("box"), Format::Lbrn2).unwrap();
         assert_eq!(files, [folder.join("box.lbrn2")]);
-        assert!(std::fs::read_to_string(&files[0]).unwrap().starts_with("<?xml"));
+        assert!(
+            std::fs::read_to_string(&files[0])
+                .unwrap()
+                .starts_with("<?xml")
+        );
 
         // A second panel that cannot share the first one's sheet.
         h.add_panel([0.0, 500.0], [500.0, 850.0]).unwrap();

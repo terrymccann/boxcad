@@ -35,7 +35,11 @@ pub fn outline(sketch: &Sketch) -> Result<Outline, OutlineError> {
         return Err(OutlineError::Empty(sketch.name.clone()));
     }
     let largest = (0..loops.len())
-        .max_by(|&a, &b| signed_area(&loops[a]).abs().total_cmp(&signed_area(&loops[b]).abs()))
+        .max_by(|&a, &b| {
+            signed_area(&loops[a])
+                .abs()
+                .total_cmp(&signed_area(&loops[b]).abs())
+        })
         .expect("there is at least one loop");
     let mut outer = loops.swap_remove(largest);
     if signed_area(&outer) < 0.0 {
@@ -46,7 +50,10 @@ pub fn outline(sketch: &Sketch) -> Result<Outline, OutlineError> {
             hole.reverse();
         }
     }
-    Ok(Outline { outer, holes: loops })
+    Ok(Outline {
+        outer,
+        holes: loops,
+    })
 }
 
 /// Area of a polygon: positive when its points run counter-clockwise.
@@ -72,13 +79,24 @@ fn closed_loops(sketch: &Sketch) -> Result<Vec<Vec<[f64; 2]>>, OutlineError> {
     let mut runs = Vec::new();
     for entity in &sketch.entities {
         match entity.shape {
-            Shape::Line { from, to } => runs.push(Run { points: vec![from, to], used: false }),
-            Shape::Arc { center, radius, start_angle, end_angle } => {
+            Shape::Line { from, to } => runs.push(Run {
+                points: vec![from, to],
+                used: false,
+            }),
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
                 let sweep = match (end_angle - start_angle).rem_euclid(360.0) {
                     0.0 => 360.0,
                     partial => partial,
                 };
-                runs.push(Run { points: arc_points(center, radius, start_angle, sweep), used: false });
+                runs.push(Run {
+                    points: arc_points(center, radius, start_angle, sweep),
+                    used: false,
+                });
             }
             Shape::Circle { center, radius } => {
                 let mut points = arc_points(center, radius, 0.0, 360.0);
@@ -107,7 +125,11 @@ fn closed_loops(sketch: &Sketch) -> Result<Vec<Vec<[f64; 2]>>, OutlineError> {
                 let backward = near(*run.points.last().expect("a run has points"), end);
                 if forward || backward {
                     if next.is_some() {
-                        return Err(OutlineError::Branch { sketch: sketch.name.clone(), x: end[0], y: end[1] });
+                        return Err(OutlineError::Branch {
+                            sketch: sketch.name.clone(),
+                            x: end[0],
+                            y: end[1],
+                        });
                     }
                     next = Some((i, backward && !forward));
                 }
@@ -128,7 +150,11 @@ fn closed_loops(sketch: &Sketch) -> Result<Vec<Vec<[f64; 2]>>, OutlineError> {
                     break;
                 }
                 None => {
-                    return Err(OutlineError::Open { sketch: sketch.name.clone(), x: end[0], y: end[1] });
+                    return Err(OutlineError::Open {
+                        sketch: sketch.name.clone(),
+                        x: end[0],
+                        y: end[1],
+                    });
                 }
             }
         }
@@ -148,7 +174,10 @@ fn arc_points(center: [f64; 2], radius: f64, start_angle: f64, sweep: f64) -> Ve
     (0..=steps)
         .map(|i| {
             let angle = (start_angle + sweep * i as f64 / steps as f64).to_radians();
-            [center[0] + radius * angle.cos(), center[1] + radius * angle.sin()]
+            [
+                center[0] + radius * angle.cos(),
+                center[1] + radius * angle.sin(),
+            ]
         })
         .collect()
 }
@@ -160,14 +189,30 @@ mod tests {
     use crate::model::{Entity, Plane};
 
     fn sketch(shapes: Vec<Shape>) -> Sketch {
-        let entities =
-            shapes.into_iter().enumerate().map(|(i, shape)| Entity { id: EntityId(i as u64 + 2), shape }).collect();
-        Sketch { id: SketchId(1), name: "Test".into(), plane: Plane::ground(), entities }
+        let entities = shapes
+            .into_iter()
+            .enumerate()
+            .map(|(i, shape)| Entity {
+                id: EntityId(i as u64 + 2),
+                shape,
+            })
+            .collect();
+        Sketch {
+            id: SketchId(1),
+            name: "Test".into(),
+            plane: Plane::ground(),
+            entities,
+        }
     }
 
     fn rectangle(x: f64, y: f64, w: f64, d: f64) -> Vec<Shape> {
         let p = [[x, y], [x + w, y], [x + w, y + d], [x, y + d]];
-        (0..4).map(|i| Shape::Line { from: p[i], to: p[(i + 1) % 4] }).collect()
+        (0..4)
+            .map(|i| Shape::Line {
+                from: p[i],
+                to: p[(i + 1) % 4],
+            })
+            .collect()
     }
 
     #[test]
@@ -199,14 +244,46 @@ mod tests {
         let (w, d) = (100.0, 60.0);
         for r in [2.0, 10.0, 25.0] {
             let shapes = vec![
-                Shape::Line { from: [r, 0.0], to: [w - r, 0.0] },
-                Shape::Arc { center: [w - r, r], radius: r, start_angle: 270.0, end_angle: 0.0 },
-                Shape::Line { from: [w, r], to: [w, d - r] },
-                Shape::Arc { center: [w - r, d - r], radius: r, start_angle: 0.0, end_angle: 90.0 },
-                Shape::Line { from: [w - r, d], to: [r, d] },
-                Shape::Arc { center: [r, d - r], radius: r, start_angle: 90.0, end_angle: 180.0 },
-                Shape::Line { from: [0.0, d - r], to: [0.0, r] },
-                Shape::Arc { center: [r, r], radius: r, start_angle: 180.0, end_angle: 270.0 },
+                Shape::Line {
+                    from: [r, 0.0],
+                    to: [w - r, 0.0],
+                },
+                Shape::Arc {
+                    center: [w - r, r],
+                    radius: r,
+                    start_angle: 270.0,
+                    end_angle: 0.0,
+                },
+                Shape::Line {
+                    from: [w, r],
+                    to: [w, d - r],
+                },
+                Shape::Arc {
+                    center: [w - r, d - r],
+                    radius: r,
+                    start_angle: 0.0,
+                    end_angle: 90.0,
+                },
+                Shape::Line {
+                    from: [w - r, d],
+                    to: [r, d],
+                },
+                Shape::Arc {
+                    center: [r, d - r],
+                    radius: r,
+                    start_angle: 90.0,
+                    end_angle: 180.0,
+                },
+                Shape::Line {
+                    from: [0.0, d - r],
+                    to: [0.0, r],
+                },
+                Shape::Arc {
+                    center: [r, r],
+                    radius: r,
+                    start_angle: 180.0,
+                    end_angle: 270.0,
+                },
             ];
             let o = outline(&sketch(shapes)).unwrap();
             let exact = w * d - (4.0 - std::f64::consts::PI) * r * r;
@@ -214,14 +291,20 @@ mod tests {
             // Chords sit inside the curve, so the polygon is slightly small, by at
             // most the arc tolerance along the curved length.
             assert!(area <= exact + 1e-9, "radius {r}");
-            assert!(exact - area < ARC_TOLERANCE * 2.0 * std::f64::consts::PI * r, "radius {r}: {area} vs {exact}");
+            assert!(
+                exact - area < ARC_TOLERANCE * 2.0 * std::f64::consts::PI * r,
+                "radius {r}: {area} vs {exact}"
+            );
         }
     }
 
     #[test]
     fn a_circle_inside_a_rectangle_is_a_clockwise_hole() {
         let mut shapes = rectangle(0.0, 0.0, 80.0, 80.0);
-        shapes.push(Shape::Circle { center: [40.0, 40.0], radius: 10.0 });
+        shapes.push(Shape::Circle {
+            center: [40.0, 40.0],
+            radius: 10.0,
+        });
         let o = outline(&sketch(shapes)).unwrap();
         assert!((signed_area(&o.outer) - 6400.0).abs() < 1e-9);
         assert_eq!(o.holes.len(), 1);
@@ -235,7 +318,10 @@ mod tests {
         for radius in [0.01, 0.5, 3.0, 30.0, 400.0, 5000.0] {
             let points = arc_points([0.0, 0.0], radius, 15.0, 200.0);
             for pair in points.windows(2) {
-                let mid = [(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0];
+                let mid = [
+                    (pair[0][0] + pair[1][0]) / 2.0,
+                    (pair[0][1] + pair[1][1]) / 2.0,
+                ];
                 let sag = radius - mid[0].hypot(mid[1]);
                 assert!(sag <= ARC_TOLERANCE + 1e-9, "radius {radius}: off by {sag}");
             }
@@ -254,8 +340,17 @@ mod tests {
     #[test]
     fn a_branching_outline_and_an_empty_sketch_are_refused() {
         let mut shapes = rectangle(0.0, 0.0, 50.0, 30.0);
-        shapes.push(Shape::Line { from: [50.0, 0.0], to: [70.0, -10.0] });
-        assert!(matches!(outline(&sketch(shapes)), Err(OutlineError::Branch { .. })));
-        assert!(matches!(outline(&sketch(vec![])), Err(OutlineError::Empty(_))));
+        shapes.push(Shape::Line {
+            from: [50.0, 0.0],
+            to: [70.0, -10.0],
+        });
+        assert!(matches!(
+            outline(&sketch(shapes)),
+            Err(OutlineError::Branch { .. })
+        ));
+        assert!(matches!(
+            outline(&sketch(vec![])),
+            Err(OutlineError::Empty(_))
+        ));
     }
 }

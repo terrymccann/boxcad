@@ -66,21 +66,36 @@ pub fn flat_of(document: &Document, built: &Built) -> Flat {
     // that could not be made as asked is named with its reason.
     let mut warnings: Vec<String> = Vec::new();
     if let Some((last, rest)) = built.too_narrow.split_last() {
-        let names = if rest.is_empty() { last.clone() } else { format!("{} and {last}", rest.join(", ")) };
+        let names = if rest.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", rest.join(", "))
+        };
         let verb = if rest.is_empty() { "is" } else { "are" };
-        warnings.push(format!("{names} {verb} too narrow to joint: {}", crate::joints::NARROW_RULE));
+        warnings.push(format!(
+            "{names} {verb} too narrow to joint: {}",
+            crate::joints::NARROW_RULE
+        ));
     }
     warnings.extend(built.joints.iter().filter_map(|j| {
         let problem = j.problem.as_ref()?;
         let narrow = j.names.iter().any(|n| built.too_narrow.contains(n));
-        (!narrow).then(|| format!("{} and {} are butt-jointed. {problem}", j.names[0], j.names[1]))
+        (!narrow).then(|| {
+            format!(
+                "{} and {} are butt-jointed. {problem}",
+                j.names[0], j.names[1]
+            )
+        })
     }));
 
     for material in &document.materials {
         let mut parts = Vec::new();
         for panel in document.panels.iter().filter(|p| p.material == material.id) {
             let drawn = match built.outline(panel.id) {
-                Some(Ok(o)) => Region { outer: o.outer.clone(), holes: o.holes.clone() },
+                Some(Ok(o)) => Region {
+                    outer: o.outer.clone(),
+                    holes: o.holes.clone(),
+                },
                 None => continue,
                 Some(Err(problem)) => {
                     warnings.push(format!("{} is left out: {problem}", panel.name));
@@ -88,20 +103,34 @@ pub fn flat_of(document: &Document, built: &Built) -> Flat {
                 }
             };
             let Ok(cut) = compensate_kerf(&drawn, material.kerf) else {
-                warnings.push(format!("{} is left out: its outline could not be adjusted for kerf", panel.name));
+                warnings.push(format!(
+                    "{} is left out: its outline could not be adjusted for kerf",
+                    panel.name
+                ));
                 continue;
             };
             if cut.holes.len() < drawn.holes.len() {
-                warnings.push(format!("{} has a hole narrower than the kerf, which will not be cut", panel.name));
+                warnings.push(format!(
+                    "{} has a hole narrower than the kerf, which will not be cut",
+                    panel.name
+                ));
             }
             let (drawn_lo, drawn_hi) = drawn.bounds();
             let (lo, hi) = cut.bounds();
-            let moved = |points: &[[f64; 2]]| points.iter().map(|p| [p[0] - lo[0], p[1] - lo[1]]).collect();
+            let moved = |points: &[[f64; 2]]| {
+                points
+                    .iter()
+                    .map(|p| [p[0] - lo[0], p[1] - lo[1]])
+                    .collect()
+            };
             parts.push(Loose {
                 panel: panel.id,
                 name: panel.name.clone(),
                 size: [drawn_hi[0] - drawn_lo[0], drawn_hi[1] - drawn_lo[1]],
-                cut: Region { outer: moved(&cut.outer), holes: cut.holes.iter().map(|h| moved(h)).collect() },
+                cut: Region {
+                    outer: moved(&cut.outer),
+                    holes: cut.holes.iter().map(|h| moved(h)).collect(),
+                },
                 extent: [hi[0] - lo[0], hi[1] - lo[1]],
             });
         }
@@ -156,10 +185,21 @@ pub fn flat_of(document: &Document, built: &Built) -> Flat {
 }
 
 fn place(part: Loose, at: [f64; 2], oversized: bool) -> FlatPart {
-    let moved = |points: &[[f64; 2]]| points.iter().map(|p| [p[0] + at[0], p[1] + at[1]]).collect::<Vec<_>>();
+    let moved = |points: &[[f64; 2]]| {
+        points
+            .iter()
+            .map(|p| [p[0] + at[0], p[1] + at[1]])
+            .collect::<Vec<_>>()
+    };
     let mut cuts: Vec<Vec<[f64; 2]>> = part.cut.holes.iter().map(|h| moved(h)).collect();
     cuts.push(moved(&part.cut.outer));
-    FlatPart { panel: part.panel, name: part.name, size: part.size, cuts, oversized }
+    FlatPart {
+        panel: part.panel,
+        name: part.name,
+        size: part.size,
+        cuts,
+        oversized,
+    }
 }
 
 #[cfg(test)]
@@ -168,12 +208,21 @@ mod tests {
     use crate::session::new_design;
 
     fn bounds(part: &FlatPart) -> ([f64; 2], [f64; 2]) {
-        Region { outer: part.cuts.last().unwrap().clone(), holes: vec![] }.bounds()
+        Region {
+            outer: part.cuts.last().unwrap().clone(),
+            holes: vec![],
+        }
+        .bounds()
     }
 
     #[test]
     fn a_panel_is_laid_out_one_kerf_larger_than_drawn() {
-        for (w, d, kerf) in [(200.0, 120.0, 0.15), (10.0, 10.0, 0.05), (50.8, 25.4, 0.3), (590.0, 390.0, 0.2)] {
+        for (w, d, kerf) in [
+            (200.0, 120.0, 0.15),
+            (10.0, 10.0, 0.05),
+            (50.8, 25.4, 0.3),
+            (590.0, 390.0, 0.2),
+        ] {
             let mut h = new_design();
             let material = h.document().materials[0].id;
             h.set_material_numbers(material, 3.0, kerf).unwrap();
@@ -184,8 +233,14 @@ mod tests {
             let part = &flat.sheets[0].parts[0];
             assert!((part.size[0] - w).abs() < 1e-9 && (part.size[1] - d).abs() < 1e-9);
             let (lo, hi) = bounds(part);
-            assert!((hi[0] - lo[0] - (w + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}");
-            assert!((hi[1] - lo[1] - (d + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}");
+            assert!(
+                (hi[0] - lo[0] - (w + kerf)).abs() < 1e-9,
+                "{w} × {d}, kerf {kerf}"
+            );
+            assert!(
+                (hi[1] - lo[1] - (d + kerf)).abs() < 1e-9,
+                "{w} × {d}, kerf {kerf}"
+            );
             // Tucked into the sheet's corner, wherever it sits in the design.
             assert!((lo[0] - SPACING).abs() < 1e-9 && (lo[1] - SPACING).abs() < 1e-9);
             assert_eq!(flat.sheets[0].kerf, kerf);
@@ -208,10 +263,14 @@ mod tests {
             let boxes: Vec<_> = sheet.parts.iter().map(bounds).collect();
             for (i, (lo, hi)) in boxes.iter().enumerate() {
                 assert!(lo[0] >= SPACING - 1e-9 && lo[1] >= SPACING - 1e-9);
-                assert!(hi[0] <= sheet.width - SPACING + 1e-9 && hi[1] <= sheet.length - SPACING + 1e-9);
+                assert!(
+                    hi[0] <= sheet.width - SPACING + 1e-9 && hi[1] <= sheet.length - SPACING + 1e-9
+                );
                 for (other_lo, other_hi) in &boxes[i + 1..] {
-                    let apart_x = other_lo[0] - hi[0] >= SPACING - 1e-9 || lo[0] - other_hi[0] >= SPACING - 1e-9;
-                    let apart_y = other_lo[1] - hi[1] >= SPACING - 1e-9 || lo[1] - other_hi[1] >= SPACING - 1e-9;
+                    let apart_x = other_lo[0] - hi[0] >= SPACING - 1e-9
+                        || lo[0] - other_hi[0] >= SPACING - 1e-9;
+                    let apart_y = other_lo[1] - hi[1] >= SPACING - 1e-9
+                        || lo[1] - other_hi[1] >= SPACING - 1e-9;
                     assert!(apart_x || apart_y, "two parts are closer than the spacing");
                 }
             }
@@ -231,7 +290,10 @@ mod tests {
         assert!(big.oversized);
         let (lo, hi) = bounds(big);
         assert!((hi[0] - lo[0] - 700.15).abs() < 1e-9, "it is not cut down");
-        assert_eq!(flat.warnings, ["Panel 1 is larger than the 600 × 400 mm sheet of Birch ply"]);
+        assert_eq!(
+            flat.warnings,
+            ["Panel 1 is larger than the 600 × 400 mm sheet of Birch ply"]
+        );
         assert!(!flat.sheets[0].parts[0].oversized);
     }
 

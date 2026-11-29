@@ -3,9 +3,10 @@
 
 use boxcad_core::file::{self, FileError};
 use boxcad_core::{
-    Along, Attachment, AttachmentId, DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item, Joint, JointEnd, JointId, JointKind, Material,
-    MaterialId, ModelError, Panel, PanelId, Parameter, ParameterId, ParameterUnit, Plane, Shape, SheetSize, Sketch,
-    SketchId, Span, ThicknessSide,
+    Along, Attachment, AttachmentId, DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item,
+    Joint, JointEnd, JointId, JointKind, Material, MaterialId, ModelError, Panel, PanelId,
+    Parameter, ParameterId, ParameterUnit, Plane, Shape, SheetSize, Sketch, SketchId, Span,
+    ThicknessSide,
 };
 use serde_json::Value;
 
@@ -32,7 +33,10 @@ fn busy_document() -> Document {
         name: "Birch ply".into(),
         thickness: 2.8,
         kerf: 0.1 + 0.2,
-        sheet: SheetSize { width: 600.0, length: 400.0 },
+        sheet: SheetSize {
+            width: 600.0,
+            length: 400.0,
+        },
         grain: Grain::AlongWidth,
         joint_clearance: 0.1 - 0.3,
     };
@@ -41,28 +45,59 @@ fn busy_document() -> Document {
         name: "Acrylic \"clear\" 3 mm".into(),
         thickness: 1.0 / 3.0 * 9.0,
         kerf: 1e-7,
-        sheet: SheetSize { width: 304.8, length: 25.4 * 12.0 },
+        sheet: SheetSize {
+            width: 304.8,
+            length: 25.4 * 12.0,
+        },
         grain: Grain::None,
         joint_clearance: 0.0,
     };
 
     let outline_id = SketchId(id());
     let sides = [(); 4].map(|_| EntityId(id()));
-    let outline =
-        Sketch::rectangle(outline_id, "Base outline", Plane::ground(), [-10.5, 0.1], 200.0, 120.0, sides);
+    let outline = Sketch::rectangle(
+        outline_id,
+        "Base outline",
+        Plane::ground(),
+        [-10.5, 0.1],
+        200.0,
+        120.0,
+        sides,
+    );
 
-    let upright = Plane { origin: [0.0, 0.0, 12.7], x_axis: [0.0, 1.0, 0.0], y_axis: [0.0, 0.0, 1.0] };
+    let upright = Plane {
+        origin: [0.0, 0.0, 12.7],
+        x_axis: [0.0, 1.0, 0.0],
+        y_axis: [0.0, 0.0, 1.0],
+    };
     let shapes = Sketch {
         id: SketchId(id()),
         name: "Every shape".into(),
         plane: upright,
         entities: vec![
-            Entity { id: EntityId(id()), shape: Shape::Line { from: [0.0, 0.0], to: [std::f64::consts::PI, -1.0] } },
             Entity {
                 id: EntityId(id()),
-                shape: Shape::Arc { center: [5.0, 5.0], radius: 2.5, start_angle: 0.0, end_angle: 90.0 },
+                shape: Shape::Line {
+                    from: [0.0, 0.0],
+                    to: [std::f64::consts::PI, -1.0],
+                },
             },
-            Entity { id: EntityId(id()), shape: Shape::Circle { center: [1.0 / 3.0, 2.0 / 3.0], radius: 0.75 } },
+            Entity {
+                id: EntityId(id()),
+                shape: Shape::Arc {
+                    center: [5.0, 5.0],
+                    radius: 2.5,
+                    start_angle: 0.0,
+                    end_angle: 90.0,
+                },
+            },
+            Entity {
+                id: EntityId(id()),
+                shape: Shape::Circle {
+                    center: [1.0 / 3.0, 2.0 / 3.0],
+                    radius: 0.75,
+                },
+            },
         ],
     };
 
@@ -83,14 +118,25 @@ fn busy_document() -> Document {
 
     let joint = Joint {
         id: JointId(id()),
-        a: JointEnd { panel: base.id, edge: Some(sides[1]) },
-        b: JointEnd { panel: lid.id, edge: None },
+        a: JointEnd {
+            panel: base.id,
+            edge: Some(sides[1]),
+        },
+        b: JointEnd {
+            panel: lid.id,
+            edge: None,
+        },
         kind: JointKind::Finger,
         finger_width: Some(25.4 / 3.0),
         finger_count: Some(7),
     };
 
-    let held = Attachment { id: AttachmentId(id()), panel: lid.id, to: base.id, edge: sides[2] };
+    let held = Attachment {
+        id: AttachmentId(id()),
+        panel: lid.id,
+        to: base.id,
+        edge: sides[2],
+    };
     let shelf = Panel {
         id: PanelId(id()),
         name: "Shelf".into(),
@@ -98,11 +144,31 @@ fn busy_document() -> Document {
         material: birch.id,
         thickness_side: ThicknessSide::Positive,
     };
-    let span = Span { id: AttachmentId(id()), panel: shelf.id, between: [base.id, lid.id], at: Along::Share(1.0 / 3.0) };
+    let span = Span {
+        id: AttachmentId(id()),
+        panel: shelf.id,
+        between: [base.id, lid.id],
+        at: Along::Share(1.0 / 3.0),
+    };
 
-    let width = Parameter { id: ParameterId(id()), name: "width".into(), value: 200.0, unit: ParameterUnit::Length };
-    let tilt = Parameter { id: ParameterId(id()), name: "tilt".into(), value: 22.5, unit: ParameterUnit::Angle };
-    let count = Parameter { id: ParameterId(id()), name: "dividers".into(), value: 3.0, unit: ParameterUnit::Number };
+    let width = Parameter {
+        id: ParameterId(id()),
+        name: "width".into(),
+        value: 200.0,
+        unit: ParameterUnit::Length,
+    };
+    let tilt = Parameter {
+        id: ParameterId(id()),
+        name: "tilt".into(),
+        value: 22.5,
+        unit: ParameterUnit::Angle,
+    };
+    let count = Parameter {
+        id: ParameterId(id()),
+        name: "dividers".into(),
+        value: 3.0,
+        unit: ParameterUnit::Number,
+    };
 
     doc.apply(Edit::Group(vec![
         Edit::add(Item::Material(birch)),
@@ -157,7 +223,10 @@ fn a_version_1_file_still_opens() {
     assert_eq!(doc.sketches[0].entities.len(), 4);
     assert_eq!(
         doc.sketches[0].entities[1].shape,
-        Shape::Line { from: [200.0, 0.0], to: [200.0, 120.0] }
+        Shape::Line {
+            from: [200.0, 0.0],
+            to: [200.0, 120.0]
+        }
     );
     assert_eq!(doc.panels[0].sketch, doc.sketches[0].id);
     assert_eq!(doc.panels[0].material, doc.materials[0].id);
@@ -168,9 +237,18 @@ fn a_version_1_file_is_brought_up_to_date() {
     // Version 1 called a sheet's length its height.
     assert!(V1_FIXTURE.contains("\"height\": 400.0"));
     let doc = file::from_json(V1_FIXTURE).unwrap();
-    assert_eq!(doc.materials[0].sheet, SheetSize { width: 600.0, length: 400.0 });
+    assert_eq!(
+        doc.materials[0].sheet,
+        SheetSize {
+            width: 600.0,
+            length: 400.0
+        }
+    );
     let with_grain = V1_FIXTURE.replacen("\"grain\": \"none\"", "\"grain\": \"along_height\"", 1);
-    assert_eq!(file::from_json(&with_grain).unwrap().materials[0].grain, Grain::AlongLength);
+    assert_eq!(
+        file::from_json(&with_grain).unwrap().materials[0].grain,
+        Grain::AlongLength
+    );
     // Saved again, it is a current file with the same design.
     assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
 }
@@ -195,8 +273,15 @@ fn a_version_3_file_still_opens() {
     assert!(doc.attachments.is_empty());
     assert_eq!(doc.panels.len(), 5);
     assert_eq!(doc.materials[0].joint_clearance, 0.05);
-    let kinds: Vec<(JointKind, Option<u32>)> = doc.joints.iter().map(|j| (j.kind, j.finger_count)).collect();
-    assert_eq!(kinds, [(JointKind::Finger, Some(5)), (JointKind::Butt, None)]);
+    let kinds: Vec<(JointKind, Option<u32>)> = doc
+        .joints
+        .iter()
+        .map(|j| (j.kind, j.finger_count))
+        .collect();
+    assert_eq!(
+        kinds,
+        [(JointKind::Finger, Some(5)), (JointKind::Butt, None)]
+    );
     assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
 }
 
@@ -206,7 +291,10 @@ fn a_version_4_file_still_opens() {
     assert!(!V4_FIXTURE.contains("spans"));
     let doc = file::from_json(V4_FIXTURE).unwrap();
     assert!(doc.spans.is_empty());
-    assert_eq!((doc.panels.len(), doc.attachments.len(), doc.joints.len()), (4, 3, 1));
+    assert_eq!(
+        (doc.panels.len(), doc.attachments.len(), doc.joints.len()),
+        (4, 3, 1)
+    );
     assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
 }
 
@@ -232,17 +320,35 @@ fn the_file_layout_has_not_drifted_from_version_5() {
 fn a_file_from_a_newer_app_is_refused_with_a_clear_message() {
     let newer = V5_FIXTURE.replacen("\"version\": 5", "\"version\": 6", 1);
     let problem = file::from_json(&newer).unwrap_err();
-    assert!(matches!(problem, FileError::NewerVersion { found: 6, supported: 5 }));
+    assert!(matches!(
+        problem,
+        FileError::NewerVersion {
+            found: 6,
+            supported: 5
+        }
+    ));
     assert!(problem.to_string().contains("Update Box CAD"));
 }
 
 #[test]
 fn other_files_are_refused() {
     assert!(matches!(file::from_json("{}"), Err(FileError::NotAProject)));
-    assert!(matches!(file::from_json(r#"{"format":"something-else","version":1}"#), Err(FileError::NotAProject)));
-    assert!(matches!(file::from_json(r#"{"format":"boxcad-project","version":1}"#), Err(FileError::NotAProject)));
-    assert!(matches!(file::from_json("not json at all"), Err(FileError::Damaged(_))));
-    assert!(matches!(file::from_json(&V1_FIXTURE[..V1_FIXTURE.len() / 2]), Err(FileError::Damaged(_))));
+    assert!(matches!(
+        file::from_json(r#"{"format":"something-else","version":1}"#),
+        Err(FileError::NotAProject)
+    ));
+    assert!(matches!(
+        file::from_json(r#"{"format":"boxcad-project","version":1}"#),
+        Err(FileError::NotAProject)
+    ));
+    assert!(matches!(
+        file::from_json("not json at all"),
+        Err(FileError::Damaged(_))
+    ));
+    assert!(matches!(
+        file::from_json(&V1_FIXTURE[..V1_FIXTURE.len() / 2]),
+        Err(FileError::Damaged(_))
+    ));
 }
 
 #[test]

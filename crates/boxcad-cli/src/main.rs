@@ -156,20 +156,46 @@ fn main() -> ExitCode {
             println!("boxcad-core {}", boxcad_core::version());
             Ok(())
         }
-        Command::Sample { path, width, length, thickness, kerf, sits } => {
-            sample(&path, width, length, thickness, kerf, sits)
-        }
-        Command::Box { path, width, length, height, thickness, kerf, floor, raised, dividers, crossing } => {
+        Command::Sample {
+            path,
+            width,
+            length,
+            thickness,
+            kerf,
+            sits,
+        } => sample(&path, width, length, thickness, kerf, sits),
+        Command::Box {
+            path,
+            width,
+            length,
+            height,
+            thickness,
+            kerf,
+            floor,
+            raised,
+            dividers,
+            crossing,
+        } => {
             use boxcad_core::boxes::{BoxShape, FloorFit};
             let floor = match floor {
                 Floor::Under => FloorFit::Under,
                 Floor::Inside => FloorFit::Inside,
             };
-            let shape = BoxShape { a: [0.0, 0.0], b: [width, length], height, floor, raised };
+            let shape = BoxShape {
+                a: [0.0, 0.0],
+                b: [width, length],
+                height,
+                floor,
+                raised,
+            };
             sample_box(&path, shape, thickness, kerf, dividers, crossing)
         }
         Command::Info { path } => info(&path),
-        Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
+        Command::Serve {
+            port,
+            first_run,
+            public_key,
+        } => serve(port, first_run, public_key),
         Command::License(command) => license(command),
         Command::Export { project, output } => export(&project, &output),
     };
@@ -231,7 +257,10 @@ fn info(path: &Path) -> Outcome {
     for p in &doc.panels {
         let material = doc.material(p.material).map_or("?", |m| m.name.as_str());
         let sketch = doc.sketch(p.sketch).map_or("?", |s| s.name.as_str());
-        println!("    {}: outline \"{}\", material \"{}\"", p.name, sketch, material);
+        println!(
+            "    {}: outline \"{}\", material \"{}\"",
+            p.name, sketch, material
+        );
         if let Some(view) = scene.panels.iter().find(|v| v.id == p.id) {
             match &view.problem {
                 Some(problem) => println!("      cannot be drawn: {problem}"),
@@ -239,7 +268,11 @@ fn info(path: &Path) -> Outcome {
                     "      {} × {} mm, {}, {} corner points, {} holes, {} mm thick",
                     view.size[0],
                     view.size[1],
-                    if view.normal[2].abs() > 0.5 { "lying flat" } else { "standing upright" },
+                    if view.normal[2].abs() > 0.5 {
+                        "lying flat"
+                    } else {
+                        "standing upright"
+                    },
                     view.outline.len(),
                     view.holes.len(),
                     view.thickness
@@ -259,21 +292,41 @@ fn info(path: &Path) -> Outcome {
             boxcad_core::Along::Offset(distance) => format!("{distance} mm in"),
             boxcad_core::Along::Share(share) => format!("{:.0}% of the way across", share * 100.0),
         };
-        println!("    {} between {} and {}, {place}", name(span.panel), name(span.between[0]), name(span.between[1]));
+        println!(
+            "    {} between {} and {}, {place}",
+            name(span.panel),
+            name(span.between[0]),
+            name(span.between[1])
+        );
     }
     println!("  joints: {}", scene.joints.len());
     for j in &scene.joints {
         let made = match j.kind {
-            boxcad_core::joints::Made::Finger => format!("{} fingers, each {:.2} mm", j.finger_count, j.finger_width),
-            boxcad_core::joints::Made::TabSlot => {
-                format!("{} tabs through slots, each {:.2} mm", j.finger_count / 2, j.finger_width)
+            boxcad_core::joints::Made::Finger => {
+                format!("{} fingers, each {:.2} mm", j.finger_count, j.finger_width)
             }
-            boxcad_core::joints::Made::HalfLap => format!("half-lap, {} slotted from above", j.names[0]),
+            boxcad_core::joints::Made::TabSlot => {
+                format!(
+                    "{} tabs through slots, each {:.2} mm",
+                    j.finger_count / 2,
+                    j.finger_width
+                )
+            }
+            boxcad_core::joints::Made::HalfLap => {
+                format!("half-lap, {} slotted from above", j.names[0])
+            }
             boxcad_core::joints::Made::Butt => "butt".to_owned(),
         };
         let chosen = if j.chosen { ", as chosen" } else { "" };
-        let how = if j.meeting == boxcad_core::joints::Meeting::Cross { "crossing" } else { "into" };
-        println!("    {} {how} {}: {:.2} mm long, {made}{chosen}", j.names[0], j.names[1], j.length);
+        let how = if j.meeting == boxcad_core::joints::Meeting::Cross {
+            "crossing"
+        } else {
+            "into"
+        };
+        println!(
+            "    {} {how} {}: {:.2} mm long, {made}{chosen}",
+            j.names[0], j.names[1], j.length
+        );
         if let Some(problem) = &j.problem {
             println!("      {problem}");
         }
@@ -289,16 +342,25 @@ fn info(path: &Path) -> Outcome {
 fn serve(port: u16, first_run: Option<String>, public_key: Option<String>) -> Outcome {
     use tiny_http::{Header, Method, Response, Server};
 
-    let server = Server::http(("127.0.0.1", port)).map_err(|e| format!("could not listen on port {port}: {e}"))?;
+    let server = Server::http(("127.0.0.1", port))
+        .map_err(|e| format!("could not listen on port {port}: {e}"))?;
     println!("Serving a new design at http://127.0.0.1:{port}/request");
     // The license record stays in memory, so this never touches the real app's.
     use boxcad_core::license::{Date, LicenseStore, PUBLIC_KEYS, release_date};
     let first_run = match first_run {
-        Some(text) => text.parse::<Date>().map_err(|()| "--first-run must be a date as YYYY-MM-DD")?,
+        Some(text) => text
+            .parse::<Date>()
+            .map_err(|()| "--first-run must be a date as YYYY-MM-DD")?,
         None => Date::today(),
     };
-    let keys: Vec<&str> = public_key.as_deref().map_or_else(|| PUBLIC_KEYS.to_vec(), |key| vec![key]);
-    let mut design = boxcad_core::App::with(LicenseStore::open(None, &keys, first_run), Date::today, release_date());
+    let keys: Vec<&str> = public_key
+        .as_deref()
+        .map_or_else(|| PUBLIC_KEYS.to_vec(), |key| vec![key]);
+    let mut design = boxcad_core::App::with(
+        LicenseStore::open(None, &keys, first_run),
+        Date::today,
+        release_date(),
+    );
     let header = |name: &str, value: &str| Header::from_bytes(name, value).expect("a valid header");
 
     for mut incoming in server.incoming_requests() {
@@ -310,7 +372,10 @@ fn serve(port: u16, first_run: Option<String>, public_key: Option<String>) -> Ou
             (400, "\"The request could not be read\"".to_owned())
         } else {
             match serde_json::from_str(&body) {
-                Err(problem) => (400, serde_json::to_string(&format!("Not a request: {problem}"))?),
+                Err(problem) => (
+                    400,
+                    serde_json::to_string(&format!("Not a request: {problem}"))?,
+                ),
                 Ok(request) => match design.request(request) {
                     Ok(snapshot) => (200, serde_json::to_string(&snapshot)?),
                     Err(refusal) => (422, serde_json::to_string(&refusal)?),
@@ -368,25 +433,49 @@ fn license(command: LicenseCommand) -> Outcome {
             println!("Public key (safe to share, and built into the app):");
             println!("{}", BASE64.encode(key.verifying_key().as_bytes()));
         }
-        LicenseCommand::Issue { key, name, email, updates_until, order, products } => {
+        LicenseCommand::Issue {
+            key,
+            name,
+            email,
+            updates_until,
+            order,
+            products,
+        } => {
             let bytes: [u8; 32] = BASE64
                 .decode(std::fs::read_to_string(&key)?.trim())
                 .ok()
                 .and_then(|b| b.try_into().ok())
                 .ok_or("that file is not a Box CAD license private key")?;
-            let updates_until = updates_until.parse().map_err(|()| "--updates-until must be a date as YYYY-MM-DD")?;
-            let license = License { products, name, email, updates_until, order };
+            let updates_until = updates_until
+                .parse()
+                .map_err(|()| "--updates-until must be a date as YYYY-MM-DD")?;
+            let license = License {
+                products,
+                name,
+                email,
+                updates_until,
+                order,
+            };
             let signature = SigningKey::from_bytes(&bytes).sign(&license.signed_bytes());
             println!("{}", license.to_key(&signature.to_bytes()));
         }
-        LicenseCommand::Check { license, public_key } => {
-            let keys: Vec<&str> = public_key.as_deref().map_or_else(|| PUBLIC_KEYS.to_vec(), |key| vec![key]);
+        LicenseCommand::Check {
+            license,
+            public_key,
+        } => {
+            let keys: Vec<&str> = public_key
+                .as_deref()
+                .map_or_else(|| PUBLIC_KEYS.to_vec(), |key| vec![key]);
             if keys.is_empty() {
                 return Err("this build has no license public key built in yet".into());
             }
             let license = License::from_key(&license, &keys)?;
             println!("Valid. Issued to {} <{}>", license.name, license.email);
-            println!("Covers {} and every version released through {}", license.products.join(", "), license.updates_until);
+            println!(
+                "Covers {} and every version released through {}",
+                license.products.join(", "),
+                license.updates_until
+            );
         }
     }
     Ok(())

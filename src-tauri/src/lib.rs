@@ -11,7 +11,9 @@ use tauri::State;
 #[tauri::command]
 fn request(state: State<'_, Mutex<App>>, call: Request) -> Result<AppSnapshot, String> {
     // A panic elsewhere must not lock the user out of their design.
-    let mut app = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut app = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     app.request(call)
 }
 
@@ -24,7 +26,8 @@ pub fn run() {
         .setup(|app| {
             // Checks for, downloads and installs updates. Desktop only.
             #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![request])

@@ -77,12 +77,15 @@ export class Viewport {
   private shown: Scene = { panels: [], joints: [] };
   private jointsShown = false;
   private pickedJoint: [number, number] | null = null;
-  private selected: number | null = null;
+  private selected: number[] = [];
+  private hiddenPanels = new Set<number>();
+  /** Everything the core described, including panels hidden from view. */
+  private whole: Scene = { panels: [], joints: [] };
   private hotEdge: EdgeRef | null = null;
   private tool: ViewTool | null = null;
   private press: { x: number; y: number; taken: boolean; dragged: boolean } | null = null;
   /** Called when the view is clicked, with the panel under the pointer if any. */
-  onClick: (panel: number | null) => void = () => {};
+  onClick: (panel: number | null, e: PointerEvent) => void = () => {};
   private bounds = new THREE.Sphere(new THREE.Vector3(100, 60, 0), 120);
   private drawQueued = false;
   private turning = 0;
@@ -134,6 +137,10 @@ export class Viewport {
       this.panels.remove(child);
       child.traverse((part) => (part as Partial<THREE.Mesh>).geometry?.dispose());
     }
+    this.whole = scene;
+    // What is hidden is not drawn, and cannot be picked or snapped at by hand.
+    const seen = (id: number) => !this.hiddenPanels.has(id);
+    scene = { panels: scene.panels.filter((p) => seen(p.id)), joints: scene.joints.filter((j) => j.panels.every(seen)) };
     this.shown = scene;
     for (const panel of scene.panels) {
       if (panel.outline.length >= 3) this.panels.add(this.buildPanel(panel));
@@ -180,11 +187,17 @@ export class Viewport {
     step(began);
   }
 
-  /** Outline one panel as selected, or none. */
-  select(panel: number | null) {
-    this.selected = panel;
+  /** Outline the selected panels. */
+  select(panels: number[]) {
+    this.selected = panels;
     this.drawMarks();
     this.draw();
+  }
+
+  /** Leave these panels out of the view. They are still part of the design and are still cut. */
+  setHidden(panels: Set<number>) {
+    this.hiddenPanels = new Set(panels);
+    this.show(this.whole);
   }
 
   /** Mark one edge as the one a press would grab, or none. */
@@ -384,7 +397,7 @@ export class Viewport {
         else this.tool?.cancel();
       } else if (finished && !press.dragged) {
         if (this.tool?.click) this.tool.click(e);
-        else this.onClick(this.panelAt(e));
+        else this.onClick(this.panelAt(e), e);
       }
     };
     this.host.addEventListener("pointerup", (e) => release(e, true));
@@ -406,9 +419,9 @@ export class Viewport {
       this.marks.remove(child);
       (child as LineSegments2).geometry.dispose();
     }
-    const selected = this.panels.children.find((g) => g.userData.panelId === this.selected);
-    const edges = selected?.children.find((c): c is THREE.LineSegments => c instanceof THREE.LineSegments);
-    if (selected && edges) {
+    for (const selected of this.panels.children.filter((g) => this.selected.includes(g.userData.panelId))) {
+      const edges = selected.children.find((c): c is THREE.LineSegments => c instanceof THREE.LineSegments);
+      if (!edges) continue;
       const outline = new LineSegments2(
         new LineSegmentsGeometry().setPositions(edges.geometry.getAttribute("position").array as Float32Array),
         this.highlight,

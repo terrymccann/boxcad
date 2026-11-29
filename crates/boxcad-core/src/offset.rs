@@ -27,14 +27,23 @@ impl Region {
 
     /// The total length of every edge.
     pub fn perimeter(&self) -> f64 {
-        std::iter::once(&self.outer).chain(&self.holes).map(|l| length(l)).sum()
+        std::iter::once(&self.outer)
+            .chain(&self.holes)
+            .map(|l| length(l))
+            .sum()
     }
 
     /// The lowest and highest x and y the outside edge reaches.
     pub fn bounds(&self) -> ([f64; 2], [f64; 2]) {
-        self.outer.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
-            ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
-        })
+        self.outer.iter().fold(
+            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+            |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            },
+        )
     }
 }
 
@@ -62,28 +71,40 @@ pub fn grow(region: &Region, distance: f64) -> Result<Region, OffsetError> {
     }
     // The library can panic on rare inputs. A failed offset is reported, never
     // passed on as an outline.
-    let grown = std::panic::catch_unwind(|| offset(region, distance)).map_err(|_| OffsetError::Failed)??;
-    if sound(region, &grown, distance) { Ok(grown) } else { Err(OffsetError::Failed) }
+    let grown = std::panic::catch_unwind(|| offset(region, distance))
+        .map_err(|_| OffsetError::Failed)??;
+    if sound(region, &grown, distance) {
+        Ok(grown)
+    } else {
+        Err(OffsetError::Failed)
+    }
 }
 
 fn offset(region: &Region, distance: f64) -> Result<Region, OffsetError> {
-    let loops = std::iter::once(&region.outer).chain(&region.holes).map(|points| {
-        let mut line = Polyline::new_closed();
-        for p in points {
-            line.add(p[0], p[1], 0.0);
-        }
-        line
-    });
+    let loops = std::iter::once(&region.outer)
+        .chain(&region.holes)
+        .map(|points| {
+            let mut line = Polyline::new_closed();
+            for p in points {
+                line.add(p[0], p[1], 0.0);
+            }
+            line
+        });
     // The library measures offsets toward the inside of a counter-clockwise
     // loop, so growing the material is a negative offset.
-    let result = Shape::from_plines(loops).parallel_offset(-distance, &ShapeOffsetOptions::default());
+    let result =
+        Shape::from_plines(loops).parallel_offset(-distance, &ShapeOffsetOptions::default());
     let [outer] = result.ccw_plines.as_slice() else {
         // Growing one piece gives one piece.
         return Err(OffsetError::Failed);
     };
     Ok(Region {
         outer: flatten(&outer.polyline),
-        holes: result.cw_plines.iter().map(|hole| flatten(&hole.polyline)).collect(),
+        holes: result
+            .cw_plines
+            .iter()
+            .map(|hole| flatten(&hole.polyline))
+            .collect(),
     })
 }
 
@@ -95,8 +116,13 @@ fn sound(original: &Region, grown: &Region, distance: f64) -> bool {
     let loops_ok = grown.outer.len() >= 3
         && signed_area(&grown.outer) > 0.0
         && grown.holes.len() <= original.holes.len()
-        && grown.holes.iter().all(|h| h.len() >= 3 && signed_area(h) < 0.0)
-        && std::iter::once(&grown.outer).chain(&grown.holes).all(|l| !doubles_back(l));
+        && grown
+            .holes
+            .iter()
+            .all(|h| h.len() >= 3 && signed_area(h) < 0.0)
+        && std::iter::once(&grown.outer)
+            .chain(&grown.holes)
+            .all(|l| !doubles_back(l));
 
     // Every side of the outside edge moves out by exactly the distance.
     let (lo, hi) = original.bounds();
@@ -132,7 +158,11 @@ fn doubles_back(points: &[[f64; 2]]) -> bool {
 
 fn length(points: &[[f64; 2]]) -> f64 {
     let n = points.len();
-    (0..n).map(|i| (points[(i + 1) % n][0] - points[i][0]).hypot(points[(i + 1) % n][1] - points[i][1])).sum()
+    (0..n)
+        .map(|i| {
+            (points[(i + 1) % n][0] - points[i][0]).hypot(points[(i + 1) % n][1] - points[i][1])
+        })
+        .sum()
 }
 
 /// A closed line with arcs, as points close enough together to stand for it.
@@ -161,7 +191,10 @@ fn flatten(line: &Polyline<f64>) -> Vec<[f64; 2]> {
         let start = (from.y - center[1]).atan2(from.x - center[0]);
         for k in 1..steps {
             let angle = start + turn * k as f64 / steps as f64;
-            points.push([center[0] + radius * angle.cos(), center[1] + radius * angle.sin()]);
+            points.push([
+                center[0] + radius * angle.cos(),
+                center[1] + radius * angle.sin(),
+            ]);
         }
     }
     points
@@ -172,7 +205,10 @@ mod tests {
     use super::*;
 
     fn rectangle(w: f64, d: f64) -> Region {
-        Region { outer: vec![[0.0, 0.0], [w, 0.0], [w, d], [0.0, d]], holes: vec![] }
+        Region {
+            outer: vec![[0.0, 0.0], [w, 0.0], [w, d], [0.0, d]],
+            holes: vec![],
+        }
     }
 
     fn size(region: &Region) -> [f64; 2] {
@@ -187,8 +223,14 @@ mod tests {
                 for kerf in [0.05, 0.1, 0.15, 0.2, 0.35, 0.5] {
                     let cut = compensate_kerf(&rectangle(w, d), kerf).unwrap();
                     let [cw, cd] = size(&cut);
-                    assert!((cw - (w + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}: width {cw}");
-                    assert!((cd - (d + kerf)).abs() < 1e-9, "{w} × {d}, kerf {kerf}: length {cd}");
+                    assert!(
+                        (cw - (w + kerf)).abs() < 1e-9,
+                        "{w} × {d}, kerf {kerf}: width {cw}"
+                    );
+                    assert!(
+                        (cd - (d + kerf)).abs() < 1e-9,
+                        "{w} × {d}, kerf {kerf}: length {cd}"
+                    );
                     // Straight sides plus four rounded corners of radius kerf / 2.
                     let r = kerf / 2.0;
                     let exact = w * d + 2.0 * r * (w + d) + std::f64::consts::PI * r * r;
@@ -214,19 +256,27 @@ mod tests {
     #[test]
     fn a_hole_is_cut_smaller_so_it_comes_out_the_drawn_size() {
         let mut part = rectangle(100.0, 60.0);
-        part.holes.push(vec![[40.0, 20.0], [40.0, 40.0], [60.0, 40.0], [60.0, 20.0]]);
+        part.holes
+            .push(vec![[40.0, 20.0], [40.0, 40.0], [60.0, 40.0], [60.0, 20.0]]);
         let cut = compensate_kerf(&part, 0.2).unwrap();
         assert_eq!(cut.holes.len(), 1);
-        let hole = Region { outer: cut.holes[0].iter().rev().copied().collect(), holes: vec![] };
+        let hole = Region {
+            outer: cut.holes[0].iter().rev().copied().collect(),
+            holes: vec![],
+        };
         let [hw, hd] = size(&hole);
-        assert!((hw - 19.8).abs() < 1e-9 && (hd - 19.8).abs() < 1e-9, "{hw} × {hd}");
+        assert!(
+            (hw - 19.8).abs() < 1e-9 && (hd - 19.8).abs() < 1e-9,
+            "{hw} × {hd}"
+        );
         assert!(signed_area(&cut.holes[0]) < 0.0, "holes stay clockwise");
     }
 
     #[test]
     fn a_hole_narrower_than_the_kerf_closes_up() {
         let mut part = rectangle(100.0, 60.0);
-        part.holes.push(vec![[50.0, 20.0], [50.0, 40.0], [50.1, 40.0], [50.1, 20.0]]);
+        part.holes
+            .push(vec![[50.0, 20.0], [50.0, 40.0], [50.1, 40.0], [50.1, 20.0]]);
         let cut = compensate_kerf(&part, 0.2).unwrap();
         assert!(cut.holes.is_empty());
     }
@@ -237,7 +287,10 @@ mod tests {
         assert_eq!(compensate_kerf(&part, 0.0).unwrap(), part);
         assert_eq!(compensate_kerf(&part, -0.2), Err(OffsetError::Failed));
         assert_eq!(compensate_kerf(&part, f64::NAN), Err(OffsetError::Failed));
-        let nothing = Region { outer: vec![], holes: vec![] };
+        let nothing = Region {
+            outer: vec![],
+            holes: vec![],
+        };
         assert_eq!(compensate_kerf(&nothing, 0.2), Err(OffsetError::Failed));
     }
 
@@ -256,7 +309,10 @@ mod tests {
                 (a[1] + 0.1).abs() < 1e-9 && (b[1] + 0.1).abs() < 1e-9 && (b[0] - a[0]).abs() > 50.0
             })
             .expect("the bottom edge");
-        spiked.outer.splice(bottom + 1..bottom + 1, [[50.0, -0.1], [50.0, 30.0], [50.0, -0.1]]);
+        spiked.outer.splice(
+            bottom + 1..bottom + 1,
+            [[50.0, -0.1], [50.0, 30.0], [50.0, -0.1]],
+        );
         assert!((spiked.area() - good.area()).abs() < 1e-6);
         assert!(!sound(&part, &spiked, 0.1));
 
