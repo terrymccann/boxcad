@@ -48,8 +48,8 @@ export interface JointView {
   panels: [number, number];
   names: [string, string];
   meeting: "corner" | "tee";
-  /** The joint as it is made. */
-  kind: "finger" | "butt";
+  /** The joint as it is made: fingers at a corner, tabs through slots at a tee, or nothing cut. */
+  kind: "finger" | "tab_slot" | "butt";
   /** Whether its settings were chosen by the user, or are the app's. */
   chosen: boolean;
   /** The ends of the line the panels meet along, in space. */

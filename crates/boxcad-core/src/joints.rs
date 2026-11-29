@@ -34,6 +34,18 @@ pub enum Meeting {
     Tee,
 }
 
+/// How a joint is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Made {
+    /// Fingers on each panel interleave along a corner.
+    Finger,
+    /// Tabs on the panel that ends go through slots in the other.
+    TabSlot,
+    /// Nothing is cut: the panels meet flat, to be glued.
+    Butt,
+}
+
 /// A place where two panels meet, and how they are joined there.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JointView {
@@ -43,8 +55,9 @@ pub struct JointView {
     /// The edge of each panel's outline that lies along the joint.
     pub edges: [Option<EntityId>; 2],
     pub meeting: Meeting,
-    /// The joint as it is made. A finger joint that cannot be cut is made as a butt joint.
-    pub kind: JointKind,
+    /// The joint as it is made. Asked to be jointed, a corner gets fingers and
+    /// a tee gets tabs and slots; a joint that cannot be cut is made as a butt joint.
+    pub kind: Made,
     /// Whether the user has chosen this joint's settings, or they are the app's.
     pub chosen: bool,
     /// The ends of the line the panels meet along, in space.
@@ -103,6 +116,8 @@ struct Slab {
     edges: Vec<(Side, EntityId)>,
     /// What its joints cut into each side.
     features: Vec<Feature>,
+    /// The slots its joints cut through its face, in its own x and y.
+    slots: Vec<Rect>,
 }
 
 impl Slab {
@@ -144,7 +159,7 @@ pub fn build(document: &Document) -> Built {
                 names: [ending.name.clone(), carrying.name.clone()],
                 edges: [edge_on(ending, met.ending_side), met.carrying_side.and_then(|s| edge_on(carrying, s))],
                 meeting: met.meeting,
-                kind: JointKind::Butt,
+                kind: Made::Butt,
                 chosen: chosen.is_some(),
                 line: met.line,
                 length: met.to - met.from,
@@ -154,8 +169,7 @@ pub fn build(document: &Document) -> Built {
                 asked_count: chosen.and_then(|j| j.finger_count),
                 problem: None,
             };
-            // Only corners are jointed so far; anything else stays a butt joint.
-            if wanted == JointKind::Finger && met.meeting == Meeting::Corner {
+            if wanted == JointKind::Finger {
                 let thickest = ending.thickness.max(carrying.thickness);
                 let count = match [ending, carrying].into_iter().find(|s| s.too_narrow()) {
                     Some(narrow) => {
@@ -168,15 +182,21 @@ pub fn build(document: &Document) -> Built {
                 };
                 match count {
                     Ok(count) => {
-                        let (tabs, notches) = cut(ending, carrying, &met, count);
+                        let (tabs, notches, slots) = cut(ending, carrying, &met, count);
                         if clashes(ending, &tabs) || clashes(carrying, &notches) {
                             view.problem = Some("Another joint already uses part of this edge".into());
+                        } else if slots.iter().any(|slot| too_near_an_edge(carrying, slot)) {
+                            view.problem = Some(format!("It is too close to the edge of {} to cut slots", carrying.name));
+                        } else if slots.iter().any(|slot| carrying.slots.iter().any(|old| overlap(slot, old))) {
+                            view.problem = Some(format!("Another joint already has slots there in {}", carrying.name));
                         } else {
-                            view.kind = JointKind::Finger;
+                            view.kind = if met.meeting == Meeting::Corner { Made::Finger } else { Made::TabSlot };
                             view.finger_count = count;
                             view.finger_width = view.length / f64::from(count);
                             slabs[p].as_mut().expect("checked").features.extend(tabs);
-                            slabs[q].as_mut().expect("checked").features.extend(notches);
+                            let carrying = slabs[q].as_mut().expect("checked");
+                            carrying.features.extend(notches);
+                            carrying.slots.extend(slots);
                         }
                     }
                     Err(problem) => view.problem = Some(problem),
@@ -192,7 +212,11 @@ pub fn build(document: &Document) -> Built {
         .zip(&slabs)
         .map(|(panel, slab)| {
             let built = match slab {
-                Some(slab) => Ok(Outline { outer: shaped(&slab.rect, &slab.features), holes: Vec::new() }),
+                Some(slab) => {
+                    // A hole runs clockwise.
+                    let hole = |r: &Rect| vec![r.min, [r.min[0], r.max[1]], r.max, [r.max[0], r.min[1]]];
+                    Ok(Outline { outer: shaped(&slab.rect, &slab.features), holes: slab.slots.iter().map(hole).collect() })
+                }
                 // A panel that is not a squared-up rectangle is left as drawn.
                 None => match document.sketch(panel.sketch) {
                     Some(sketch) => outline(sketch).map_err(|e| e.to_string()),
@@ -306,25 +330,47 @@ fn own_range(slab: &Slab, axis: usize, from: f64, to: f64) -> (f64, f64) {
     (a.min(b), a.max(b))
 }
 
-/// The tabs a finger joint adds to the ending panel and the notches it cuts
-/// from the carrying one. Fingers are counted along the joint from one end;
-/// the ending panel has every second one, so the carrying panel has both ends.
-fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32) -> (Vec<Feature>, Vec<Feature>) {
+/// What a joint cuts: the tabs it adds to the ending panel, and what it takes
+/// from the carrying one to receive them. At a corner that is notches in the
+/// carrying panel's edge; at a tee it is slots through its face. Tabs are
+/// counted along the joint from one end and the ending panel has every second
+/// one, so the carrying panel keeps both ends.
+fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32) -> (Vec<Feature>, Vec<Feature>, Vec<Rect>) {
     let width = (met.to - met.from) / f64::from(count);
-    let carrying_side = met.carrying_side.expect("fingers are only cut at corners");
+    let ease = carrying.clearance / 2.0;
     let mut tabs = Vec::new();
     let mut notches = Vec::new();
+    let mut slots = Vec::new();
     for i in (1..count).step_by(2) {
         let (from, to) = (met.from + width * f64::from(i), met.from + width * f64::from(i + 1));
         let (a, b) = own_range(ending, met.along, from, to);
         tabs.push(Feature { side: met.ending_side, from: a, to: b, out: carrying.thickness });
-        // The notch is as deep as the ending panel is thick, and wider than
-        // the tab by the carrying panel's clearance.
-        let (a, b) = own_range(carrying, met.along, from, to);
-        let ease = carrying.clearance / 2.0;
-        notches.push(Feature { side: carrying_side, from: a - ease, to: b + ease, out: -ending.thickness });
+        // What receives the tab is wider than it by the carrying panel's clearance.
+        let (a, b) = own_range(carrying, met.along, from - ease, to + ease);
+        match met.carrying_side {
+            // A notch as deep as the ending panel is thick.
+            Some(side) => notches.push(Feature { side, from: a, to: b, out: -ending.thickness }),
+            // A slot as wide as the ending panel is thick, with the same clearance.
+            None => {
+                let across = ending.normal;
+                let (c, d) = own_range(carrying, across, ending.lo[across] - ease, ending.hi[across] + ease);
+                let along_is_x = carrying.axes[0].0 == met.along;
+                slots.push(if along_is_x { Rect { min: [a, c], max: [b, d] } } else { Rect { min: [c, a], max: [d, b] } });
+            }
+        }
     }
-    (tabs, notches)
+    (tabs, notches, slots)
+}
+
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    (0..2).all(|k| a.min[k] < b.max[k] + TOLERANCE && b.min[k] < a.max[k] + TOLERANCE)
+}
+
+/// Whether a slot would leave less than one thickness of material between
+/// itself and the panel's edge.
+fn too_near_an_edge(slab: &Slab, slot: &Rect) -> bool {
+    let margin = slab.thickness - TOLERANCE;
+    (0..2).any(|k| slot.min[k] - slab.rect.min[k] < margin || slab.rect.max[k] - slot.max[k] < margin)
 }
 
 /// Whether any of these features would overlap one already on the panel, or
@@ -415,6 +461,7 @@ fn slab(document: &Document, id: PanelId) -> Option<Slab> {
         origin: plane.origin,
         edges,
         features: Vec::new(),
+        slots: Vec::new(),
     })
 }
 
@@ -465,7 +512,8 @@ mod tests {
                     ThicknessSide::Negative => -dot(n),
                 };
                 let outline = built.outline(panel.id).unwrap().as_ref().unwrap();
-                depth > 0.0 && depth < t && inside(&outline.outer, [dot(plane.x_axis), dot(plane.y_axis)])
+                let at = [dot(plane.x_axis), dot(plane.y_axis)];
+                depth > 0.0 && depth < t && inside(&outline.outer, at) && !outline.holes.iter().any(|hole| inside(hole, at))
             })
             .count()
     }
@@ -507,7 +555,7 @@ mod tests {
         let design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
         let built = build(design.document());
         assert_eq!(built.joints.len(), 8);
-        assert!(built.joints.iter().all(|j| j.meeting == Meeting::Corner && j.kind == JointKind::Finger && !j.chosen && j.problem.is_none()));
+        assert!(built.joints.iter().all(|j| j.meeting == Meeting::Corner && j.kind == Made::Finger && !j.chosen && j.problem.is_none()));
         let between = |p: &str, q: &str| built.joints.iter().find(|j| j.names == [p, q]).unwrap_or_else(|| panic!("no joint {p} / {q}"));
         // The side walls end against the front and back walls; every wall ends on the floor.
         let corner = between("Left wall", "Front wall");
@@ -623,12 +671,12 @@ mod tests {
         // Either order of the two panels names the joint.
         design.set_joint(front, left, JointKind::Butt, None, None).unwrap();
         let butt = joint(&design, left, front);
-        assert_eq!((butt.kind, butt.chosen, butt.finger_count), (JointKind::Butt, true, 0));
+        assert_eq!((butt.kind, butt.chosen, butt.finger_count), (Made::Butt, true, 0));
         let record = design.document().joints[0].clone();
         assert_eq!((record.a.panel, record.b.panel), (left, front));
         assert!(record.a.edge.is_some() && record.b.edge.is_some());
         // The other seven joints are untouched.
-        assert_eq!(build(design.document()).joints.iter().filter(|j| j.kind == JointKind::Finger).count(), 7);
+        assert_eq!(build(design.document()).joints.iter().filter(|j| j.kind == Made::Finger).count(), 7);
 
         design.set_joint(left, front, JointKind::Finger, Some(30.0), None).unwrap();
         assert_eq!(joint(&design, left, front).finger_count, 3);
@@ -650,7 +698,7 @@ mod tests {
         // More fingers than fit is shown as a problem, and the joint is made butt.
         design.set_joint(left, front, JointKind::Finger, None, Some(51)).unwrap();
         let narrow = joint(&design, left, front);
-        assert_eq!(narrow.kind, JointKind::Butt);
+        assert_eq!(narrow.kind, Made::Butt);
         assert!(narrow.problem.as_deref().unwrap().contains("narrower than the material"));
         let warnings = crate::flat::flat(design.document()).warnings;
         assert_eq!(warnings, ["Left wall and Front wall are butt-jointed. That many fingers would each be narrower than the material is thick"]);
@@ -676,7 +724,7 @@ mod tests {
         let built = build(design.document());
         let corner = built.joints.iter().find(|j| j.panels == [left, front]).unwrap();
         assert_eq!((corner.finger_count, corner.length), (5, 117.0));
-        assert_eq!(built.joints.iter().find(|j| j.panels == [front, floor]).unwrap().kind, JointKind::Butt);
+        assert_eq!(built.joints.iter().find(|j| j.panels == [front, floor]).unwrap().kind, Made::Butt);
 
         // The design saves and reopens with its joints.
         let text = crate::file::to_json(design.document()).unwrap();
@@ -708,16 +756,131 @@ mod tests {
         design.add_panel([0.0, 200.0], [100.0, 260.0]).unwrap();
         design.end_stroke();
         assert_eq!(build(design.document()).joints.len(), 1);
-        // One standing in the middle of the floor meets it at a tee, which is not jointed yet.
-        let mut design = new_design();
-        design.add_panel([0.0, 0.0], [100.0, 60.0]).unwrap();
+    }
+
+    /// A 200 × 120 × 80 box with a divider across it, 54 mm high, 60 mm back.
+    fn divided(t: f64) -> (History, PanelId) {
+        let mut design = boxed(200.0, 120.0, 80.0, t, FloorFit::Under);
+        let across = Plane { origin: [0.0, 60.0, 0.0], ..Plane::facing_front(60.0) };
+        let divider = design.add_panel_on(across, [t, t], [200.0 - t, t + 54.0]).unwrap();
         design.end_stroke();
-        let mut upright = Plane::facing_front(30.0);
-        upright.origin[2] = 3.0;
-        design.add_panel_on(upright, [10.0, 0.0], [90.0, 40.0]).unwrap();
+        (design, divider)
+    }
+
+    #[test]
+    fn a_panel_ending_against_a_face_gets_tabs_through_slots() {
+        let (design, divider) = divided(3.0);
         let built = build(design.document());
-        assert_eq!((built.joints[0].meeting, built.joints[0].kind), (Meeting::Tee, JointKind::Butt));
-        assert_eq!(built.outline(design.document().panels[0].id).unwrap().as_ref().unwrap().outer.len(), 4);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let (floor, left) = (ids[0], ids[3]);
+        // It meets the floor and both side walls at tees, on top of the box's eight corners.
+        assert_eq!(built.joints.len(), 11);
+        let tees: Vec<&JointView> = built.joints.iter().filter(|j| j.meeting == Meeting::Tee).collect();
+        assert_eq!(tees.len(), 3);
+        assert!(tees.iter().all(|j| j.panels[0] == divider && j.kind == Made::TabSlot && j.problem.is_none() && j.edges[1].is_none()));
+        let foot = tees.iter().find(|j| j.panels[1] == floor).unwrap();
+        assert_eq!((foot.length, foot.finger_count), (194.0, 21));
+
+        // The floor gains one slot per tab: 10 of them, each as wide as the divider is thick.
+        let floor_outline = built.outline(floor).unwrap().as_ref().unwrap();
+        assert_eq!(floor_outline.holes.len(), 10);
+        for hole in &floor_outline.holes {
+            assert!(signed_area(hole) < 0.0, "a hole runs clockwise");
+            let ys: Vec<f64> = hole.iter().map(|p| p[1]).collect();
+            assert_eq!((ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)), (57.0, 60.0));
+            assert!((signed_area(hole).abs() - 194.0 / 21.0 * 3.0).abs() < 1e-9);
+        }
+        // Each side wall gains slots where the divider's ends come through: 54 mm gives 7 fingers, so 3 tabs.
+        assert_eq!(built.outline(left).unwrap().as_ref().unwrap().holes.len(), 3);
+        // The divider grows tabs on three sides and keeps its top edge straight.
+        let shape = &built.outline(divider).unwrap().as_ref().unwrap().outer;
+        assert_eq!(shape.len(), 4 + 4 * (10 + 3 + 3));
+        let reach = |k: usize| (shape.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min), shape.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
+        assert_eq!((reach(0), reach(1)), ((0.0, 200.0), (0.0, 57.0)));
+    }
+
+    #[test]
+    fn a_divided_box_fills_its_space_exactly_once_everywhere() {
+        for t in [3.0, 6.0, 1.5] {
+            let (design, _) = divided(t);
+            let doc = design.document();
+            let built = build(doc);
+            // Where the panels were drawn, as plain slabs.
+            let slabs: Vec<_> = doc.panels.iter().map(|p| space_of(doc, p.id).unwrap()).collect();
+            let drawn = |p: [f64; 3]| slabs.iter().filter(|(lo, hi)| (0..3).all(|k| p[k] > lo[k] && p[k] < hi[k])).count();
+            let step = 0.83;
+            let (mut x, mut wrong) = (0.11, 0);
+            while x < 200.0 {
+                // Fine across the divider and near the walls; coarse in the open middle.
+                let mut y = 0.13;
+                while y < 120.0 {
+                    let mut z = 0.17;
+                    while z < 80.0 {
+                        let point = [x, y, z];
+                        // Jointed, every point of the drawn panels belongs to exactly one panel,
+                        // and tabs only ever go into space another panel already filled.
+                        if panels_at(&design, &built, point) != usize::from(drawn(point) > 0) {
+                            wrong += 1;
+                        }
+                        z += step;
+                    }
+                    y += if (y - 58.5).abs() < 6.0 || !(8.0..=112.0).contains(&y) { step } else { 7.0 * step };
+                }
+                x += step;
+            }
+            assert_eq!(wrong, 0, "{t} mm");
+        }
+    }
+
+    #[test]
+    fn slots_take_the_clearance_on_every_side_and_survive_kerf() {
+        let (mut design, _) = divided(3.0);
+        let floor = design.document().panels[0].id;
+        let slot = |design: &History| {
+            let built = build(design.document());
+            let hole = built.outline(floor).unwrap().as_ref().unwrap().holes[0].clone();
+            let span = |k: usize| hole.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max) - hole.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+            [span(0), span(1)]
+        };
+        let tight = slot(&design);
+        let material = design.document().materials[0].id;
+        design.set_material_clearance(material, 0.1).unwrap();
+        let eased = slot(&design);
+        assert!((eased[0] - tight[0] - 0.1).abs() < 1e-9 && (eased[1] - tight[1] - 0.1).abs() < 1e-9);
+        // In the cut file each slot is drawn one kerf smaller, so that it cuts to size.
+        let flat = crate::flat::flat(design.document());
+        assert!(flat.warnings.is_empty(), "{:?}", flat.warnings);
+        let part = flat.sheets.iter().flat_map(|s| &s.parts).find(|p| p.name == "Floor").unwrap();
+        assert_eq!(part.cuts.len(), 11, "ten slots, then the outside");
+        let first = &part.cuts[0];
+        let across = first.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) - first.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        assert!((across - (3.1 - 0.15)).abs() < 1e-6, "{across}");
+    }
+
+    #[test]
+    fn a_tee_too_close_to_an_edge_or_set_to_butt_cuts_nothing() {
+        let mut design = new_design();
+        let floor = design.add_panel([0.0, 0.0], [100.0, 60.0]).unwrap();
+        design.end_stroke();
+        // Standing on the floor 2 mm in from its front edge: under one thickness.
+        let near = Plane { origin: [0.0, 5.0, 3.0], ..Plane::facing_front(5.0) };
+        let wall = design.add_panel_on(near, [10.0, 0.0], [90.0, 40.0]).unwrap();
+        design.end_stroke();
+        let built = build(design.document());
+        assert_eq!((built.joints[0].meeting, built.joints[0].kind), (Meeting::Tee, Made::Butt));
+        assert_eq!(built.joints[0].problem.as_deref(), Some("It is too close to the edge of Panel 1 to cut slots"));
+        assert!(built.outline(floor).unwrap().as_ref().unwrap().holes.is_empty());
+        // Moved back to stand 3 mm in, it is jointed.
+        design.move_panel(wall, [0.0, 1.0, 0.0], false).unwrap();
+        let built = build(design.document());
+        assert_eq!((built.joints[0].kind, built.joints[0].finger_count), (Made::TabSlot, 9));
+        assert_eq!(built.outline(floor).unwrap().as_ref().unwrap().holes.len(), 4);
+        // Chosen as butt, nothing is cut and there is no warning.
+        design.set_joint(wall, floor, JointKind::Butt, None, None).unwrap();
+        let built = build(design.document());
+        assert_eq!((built.joints[0].kind, built.joints[0].problem.clone()), (Made::Butt, None));
+        assert_eq!(built.outline(wall).unwrap().as_ref().unwrap().outer.len(), 4);
+        assert!(crate::flat::flat(design.document()).warnings.is_empty());
     }
 
     #[test]
@@ -726,9 +889,9 @@ mod tests {
         let built = build(design.document());
         // The corners are only 7 mm high: less than three thicknesses.
         let corner = built.joints.iter().find(|j| j.names == ["Left wall", "Front wall"]).unwrap();
-        assert_eq!(corner.kind, JointKind::Butt);
+        assert_eq!(corner.kind, Made::Butt);
         assert_eq!(corner.problem.as_deref(), Some("This edge is too short for fingers as wide as the material is thick"));
-        assert_eq!(built.joints.iter().filter(|j| j.kind == JointKind::Finger).count(), 4);
+        assert_eq!(built.joints.iter().filter(|j| j.kind == Made::Finger).count(), 4);
         assert_eq!(crate::flat::flat(design.document()).warnings.len(), 4);
     }
 
@@ -738,7 +901,7 @@ mod tests {
         let design = boxed(100.0, 80.0, 8.0, 3.0, FloorFit::Under);
         let built = build(design.document());
         assert_eq!(built.joints.len(), 8);
-        assert!(built.joints.iter().all(|j| j.kind == JointKind::Butt));
+        assert!(built.joints.iter().all(|j| j.kind == Made::Butt));
         let foot = built.joints.iter().find(|j| j.names == ["Front wall", "Floor"]).unwrap();
         assert_eq!(foot.problem.as_deref(), Some("Front wall is too narrow to joint: under twice the material thickness"));
         // Nothing is cut into any panel, and the flat parts say why, once.
@@ -757,7 +920,7 @@ mod tests {
             let design = boxed(100.0, 80.0, height, 3.0, FloorFit::Under);
             let built = build(design.document());
             let foot = built.joints.iter().find(|j| j.names == ["Front wall", "Floor"]).unwrap();
-            assert_eq!(foot.kind == JointKind::Finger, jointed, "walls {} mm high", height - 3.0);
+            assert_eq!(foot.kind == Made::Finger, jointed, "walls {} mm high", height - 3.0);
         }
         // A panel the user made butt by choice carries no warning.
         let mut design = boxed(100.0, 80.0, 40.0, 3.0, FloorFit::Under);
@@ -788,7 +951,7 @@ mod tests {
         // Every joint in the design, including ones already chosen.
         let all: Vec<[PanelId; 2]> = built.joints.iter().map(|j| j.panels).collect();
         design.set_joints(&all, JointKind::Butt, None, None).unwrap();
-        assert!(build(design.document()).joints.iter().all(|j| j.kind == JointKind::Butt && j.chosen));
+        assert!(build(design.document()).joints.iter().all(|j| j.kind == Made::Butt && j.chosen));
         assert_eq!(design.document().joints.len(), 8);
         // The same again is not an edit; one bad pair refuses the lot.
         design.set_joints(&all, JointKind::Butt, None, None).unwrap();
@@ -800,7 +963,7 @@ mod tests {
         assert_eq!(design.document(), &before);
 
         design.undo();
-        assert_eq!(build(design.document()).joints.iter().filter(|j| j.kind == JointKind::Butt).count(), 0);
+        assert_eq!(build(design.document()).joints.iter().filter(|j| j.kind == Made::Butt).count(), 0);
         design.undo();
         assert_eq!(design.document().joints.len(), 1);
     }
