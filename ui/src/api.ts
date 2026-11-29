@@ -73,6 +73,7 @@ export interface JointView {
   /** The finger width and count the user asked for, where they asked. */
   asked_width: number | null;
   asked_count: number | null;
+  fit: Fit;
   /** Why the joint could not be made as asked, if it could not. */
   problem: string | null;
 }
@@ -89,8 +90,32 @@ export interface Material {
   kerf: number;
   sheet: { width: number; length: number };
   grain: "none" | "along_width" | "along_length";
-  /** Extra room cut into every slot and notch, in millimeters. */
+  /** Extra room cut into the slots and notches of a snug joint, in millimeters. */
   joint_clearance: number;
+  /** The same for a press fit and for a loose one. */
+  press_clearance: number;
+  loose_clearance: number;
+}
+
+/** How tightly a joint goes together. */
+export type Fit = "press" | "snug" | "loose";
+
+/** A rectangle, in millimeters. */
+export interface Rect {
+  min: Vec2;
+  max: Vec2;
+}
+
+/** A material's fit test strip and key as they are cut, in millimeters with y up. */
+export interface FitStrip {
+  size: Vec2;
+  outline: Vec2[];
+  /** Each row runs from tightest, at the end with the cut-off corner, to loosest. */
+  kerf_slots: Rect[];
+  /** The kerf each slot of that row stands for, in millimeters. */
+  kerfs: number[];
+  thickness_slots: Rect[];
+  key: Vec2[];
 }
 
 /** A material kept in the library on this machine: a design's material without its place in a design. */
@@ -147,6 +172,8 @@ export interface Snapshot {
   materials: Material[];
   /** The material new panels are drawn in. */
   drawing_material: number | null;
+  /** That material's fit test strip, to picture it. */
+  fit_strip: FitStrip | null;
   scene: Scene;
   /** The parts as they will be cut, with anything to know before cutting. */
   flat: { sheets: FlatSheet[]; warnings: string[] };
@@ -218,9 +245,18 @@ export const api = {
    */
   setJoint: (a: number, b: number, kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null) =>
     ask("set_joint", { a, b, kind, finger_width: fingerWidth, finger_count: fingerCount }),
-  /** Make the same choice for several joints at once, each named by its two panels. */
-  setJoints: (joints: [number, number][], kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null) =>
-    ask("set_joints", { joints, kind, finger_width: fingerWidth, finger_count: fingerCount }),
+  /** Make the same choice for several joints at once, each named by its two panels. Without a fit, each keeps its own. */
+  setJoints: (joints: [number, number][], kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null, fit: Fit | null = null) =>
+    ask("set_joints", { joints, kind, finger_width: fingerWidth, finger_count: fingerCount, fit }),
+  /** Choose how tightly joints go together, leaving the rest about them as it is. */
+  setJointsFit: (joints: [number, number][], fit: Fit) => ask("set_joints_fit", { joints, fit }),
+  /** The room a material gives a press, a snug and a loose joint, in millimeters. */
+  setMaterialFits: (id: number, press: number, snug: number, loose: number) => ask("set_material_fits", { id, press, snug, loose }),
+  /** Write a material's fit test strip, to cut and try. */
+  exportFitTest: (id: number, path: string, format: "svg" | "lbrn2") => ask("export_fit_test", { id, path, format }),
+  /** Set a material's kerf and fits from the first slot of each row its key's tab went into. */
+  applyFitTest: (id: number, kerfSlot: number | null, thicknessSlot: number | null) =>
+    ask("apply_fit_test", { id, kerf_slot: kerfSlot, thickness_slot: thicknessSlot }),
   setDisplayUnits: (units: Units) => ask("set_display_units", { units }),
   /** Start drawing a rectangular panel between two corners, in the x and y of the plane it is drawn on. */
   addPanel: (plane: Plane, a: Vec2, b: Vec2) => ask("add_panel", { plane, a, b }),

@@ -31,6 +31,13 @@ export async function chooseFileToExport(name: string, format: "svg" | "lbrn2"):
   return save({ title: "Export for cutting", defaultPath: `${name}.${format}`, filters: [EXPORT_FILES[format]] });
 }
 
+/** Ask where to write a fit test strip. Null if the user backs out. */
+export async function chooseFileForFitTest(material: string, format: "svg" | "lbrn2"): Promise<string | null> {
+  const name = `${material} fit test`;
+  if (!inApp) return window.prompt("Path to write the fit test to", `/tmp/${name}.${format}`);
+  return save({ title: "Save the fit test strip", defaultPath: `${name}.${format}`, filters: [EXPORT_FILES[format]] });
+}
+
 /**
  * Ask what to do with changes that were never saved, before the design is put
  * away: save them, discard them, or cancel and keep working.

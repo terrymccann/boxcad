@@ -18,6 +18,8 @@ pub struct LibraryEntry {
     pub grain: Grain,
     #[serde(default)]
     pub joint_clearance: f64,
+    pub press_clearance: f64,
+    pub loose_clearance: f64,
 }
 
 impl LibraryEntry {
@@ -29,6 +31,8 @@ impl LibraryEntry {
             sheet: material.sheet,
             grain: material.grain,
             joint_clearance: material.joint_clearance,
+            press_clearance: material.press_clearance,
+            loose_clearance: material.loose_clearance,
         }
     }
 }
@@ -39,7 +43,8 @@ struct Saved {
     materials: Vec<LibraryEntry>,
 }
 
-const VERSION: u32 = 1;
+/// Version 2 adds each entry's press and loose clearances.
+const VERSION: u32 = 2;
 
 /// The library, kept in a small file in the app's data folder.
 #[derive(Debug, Clone)]
@@ -57,7 +62,11 @@ impl MaterialLibrary {
     pub fn open(folder: Option<&Path>) -> Self {
         let file = folder.map(|f| f.join("materials.json"));
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
-        let saved = text.as_deref().map(serde_json::from_str::<Saved>);
+        let saved = text.as_deref().map(|text| {
+            let mut file: serde_json::Value = serde_json::from_str(text)?;
+            crate::file::add_fits(file.get_mut("materials"));
+            serde_json::from_value::<Saved>(file)
+        });
         let (entries, damaged) = match saved {
             Some(Ok(saved)) if saved.version <= VERSION => (saved.materials, false),
             // Unreadable, or written by a newer version of the app.
@@ -126,6 +135,8 @@ mod tests {
             sheet: SheetSize { width: 600.0, length: 400.0 },
             grain: Grain::None,
             joint_clearance: 0.05,
+            press_clearance: 0.0,
+            loose_clearance: 0.1,
         }
     }
 
@@ -174,6 +185,20 @@ mod tests {
         library.keep(entry("Acrylic", 3.0)).unwrap();
         assert_eq!(std::fs::read_to_string(folder.join("materials-unreadable.json")).unwrap(), "not a library");
         assert_eq!(MaterialLibrary::open(Some(&folder)).entries().len(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_library_saved_before_press_and_loose_fits_still_opens() {
+        let folder = scratch("older");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = r#"{ "version": 1, "materials": [{ "name": "Birch", "thickness": 2.8, "kerf": 0.12,
+            "sheet": { "width": 600.0, "length": 400.0 }, "grain": "none", "joint_clearance": 0.1 }] }"#;
+        std::fs::write(folder.join("materials.json"), old).unwrap();
+        let library = MaterialLibrary::open(Some(&folder));
+        let birch = library.entry("Birch").unwrap();
+        assert_eq!((birch.press_clearance, birch.joint_clearance), (0.05, 0.1));
+        assert!((birch.loose_clearance - 0.15).abs() < 1e-12);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

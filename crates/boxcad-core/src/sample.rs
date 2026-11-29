@@ -25,6 +25,8 @@ pub fn one_panel_on(plane: Plane, width: f64, length: f64, thickness: f64, kerf:
         sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
+        press_clearance: -0.05,
+        loose_clearance: 0.05,
     };
     let material_id = material.id;
     history.apply("Add material", Edit::add(Item::Material(material)))?;
@@ -59,6 +61,8 @@ pub fn open_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64) -> Res
         sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
+        press_clearance: -0.05,
+        loose_clearance: 0.05,
     };
     history.apply("Add material", Edit::add(Item::Material(material))).map_err(|e| e.to_string())?;
     history.add_box(shape).map_err(|e| e.to_string())?;

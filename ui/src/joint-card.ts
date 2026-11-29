@@ -1,7 +1,7 @@
 // The joint card: how two panels are joined where they meet. It is open while
 // a joint is picked with the Joint tool.
 
-import type { JointView, Units } from "./api";
+import type { Fit, JointView, Units } from "./api";
 import { CardFrame, numberField, onCommit, staticField } from "./fields";
 import { formatLength, parseLength } from "./units";
 
@@ -11,11 +11,19 @@ export interface JointActions {
    * to the app. Rejects with the reason if refused.
    */
   set(a: number, b: number, kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null): Promise<void>;
-  /** Give several joints the same settings, as one step. */
-  setMany(joints: [number, number][], kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null): Promise<void>;
+  /** Give several joints the same settings and fit, as one step. */
+  setMany(joints: [number, number][], kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null, fit: Fit): Promise<void>;
+  /** Choose how tightly a joint goes together. */
+  setFit(a: number, b: number, fit: Fit): Promise<void>;
   /** The card was closed, so no joint should stay picked. */
   closed(): void;
 }
+
+const FIT_CAPTIONS: Record<Fit, string> = {
+  press: "Press fit: tapped together, and stays together without glue.",
+  snug: "Snug fit: pushed together by hand, with no play.",
+  loose: "Loose fit: drops together easily, for parts that come apart again.",
+};
 
 export class JointCard {
   private frame: CardFrame;
@@ -28,6 +36,9 @@ export class JointCard {
   private spread = document.createElement("div");
   private kindRow = document.createElement("div");
   private lap = document.createElement("div");
+  private fits = new Map<Fit, HTMLButtonElement>();
+  private fitRow = document.createElement("div");
+  private fitCaption = document.createElement("p");
   private joint: JointView | null = null;
   private all: JointView[] = [];
   private units: Units = "mm";
@@ -53,7 +64,34 @@ export class JointCard {
     onCommit(this.width.input, () => this.commitWidth(), () => this.fill());
     onCommit(this.count.input, () => this.commitCount(), () => this.fill());
     this.note.className = "note problem";
-    this.frame.body.append(this.between.row, this.length.row, kindRow, this.width.row, this.count.row, this.lap, this.note, this.spread);
+    // How tightly it goes together: the room comes from each material's fit test.
+    this.fitRow.className = "segmented tall";
+    this.fitRow.setAttribute("role", "group");
+    this.fitRow.setAttribute("aria-label", "Fit");
+    for (const [fit, label] of [["press", "Press"], ["snug", "Snug"], ["loose", "Loose"]] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        const joint = this.joint;
+        if (joint) void this.frame.run(() => this.actions.setFit(joint.panels[0], joint.panels[1], fit));
+      });
+      this.fits.set(fit, button);
+      this.fitRow.appendChild(button);
+    }
+    this.fitCaption.className = "card-caption";
+    this.frame.body.append(
+      this.between.row,
+      this.length.row,
+      kindRow,
+      this.width.row,
+      this.count.row,
+      this.lap,
+      this.fitRow,
+      this.fitCaption,
+      this.note,
+      this.spread,
+    );
   }
 
   /** Show a joint, or close if there is none. `all` is every joint in the design. */
@@ -72,6 +110,10 @@ export class JointCard {
     this.length.value.textContent = formatLength(joint.length, this.units);
     // Panels that cross can only be half-lapped: the one choice is which is slotted from above.
     const crossing = joint.meeting === "cross";
+    // A butt joint has nothing cut to fit.
+    this.fitRow.hidden = this.fitCaption.hidden = joint.kind === "butt";
+    for (const [fit, button] of this.fits) button.setAttribute("aria-pressed", String(fit === joint.fit));
+    this.fitCaption.textContent = FIT_CAPTIONS[joint.fit];
     this.kindRow.hidden = crossing;
     this.lap.hidden = !crossing;
     if (crossing) {
@@ -122,7 +164,7 @@ export class JointCard {
       // A joint made butt only because it could not be cut was still asked for as fingers.
       const kind = joint.problem || joint.kind !== "butt" ? "finger" : "butt";
       const pairs = others.map((j) => j.panels);
-      b.addEventListener("click", () => void this.frame.run(() => this.actions.setMany(pairs, kind, joint.asked_width, joint.asked_count)));
+      b.addEventListener("click", () => void this.frame.run(() => this.actions.setMany(pairs, kind, joint.asked_width, joint.asked_count, joint.fit)));
       return b;
     };
     const on = (panel: number) => this.all.filter((j) => j.panels.includes(panel));

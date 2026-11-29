@@ -1,7 +1,7 @@
 //! The project file: versioned JSON that describes the design and nothing else.
 //!
 //! ```json
-//! { "format": "boxcad-project", "version": 5, "app_version": "0.1.0", "document": { } }
+//! { "format": "boxcad-project", "version": 6, "app_version": "0.1.0", "document": { } }
 //! ```
 //!
 //! `version` counts changes to the file's layout, not app releases. A file with
@@ -16,7 +16,7 @@ use std::path::Path;
 /// Marks a JSON file as a Box CAD project.
 pub const FORMAT: &str = "boxcad-project";
 /// The layout version this app writes.
-pub const VERSION: u64 = 5;
+pub const VERSION: u64 = 6;
 /// The file extension for projects, without the dot.
 pub const EXTENSION: &str = "boxcad";
 
@@ -97,7 +97,26 @@ fn migrate(mut document: Value, from: u64) -> Value {
     //
     // Version 5 adds spans: dividers holding on to the two panels they run
     // between. An older file has none, and reads as none.
+    if from < 6 {
+        // Version 6 gives each material a press and a loose clearance beside
+        // its snug one, and each chosen joint a fit. An older file's joints
+        // were all cut with the one clearance, and read as snug, so they are
+        // cut exactly as before.
+        add_fits(document.get_mut("materials"));
+    }
     document
+}
+
+/// Give each stored material that has only a snug joint clearance its press
+/// and loose ones: one step either side.
+pub(crate) fn add_fits(materials: Option<&mut Value>) {
+    for material in materials.and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(material) = material.as_object_mut() else { continue };
+        let snug = material.get("joint_clearance").and_then(Value::as_f64).unwrap_or(0.0);
+        let (press, loose) = crate::model::fits_around(snug);
+        material.entry("press_clearance").or_insert(Value::from(press));
+        material.entry("loose_clearance").or_insert(Value::from(loose));
+    }
 }
 
 /// Write a document to a project file. The file is written beside its

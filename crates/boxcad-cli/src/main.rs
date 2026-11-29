@@ -127,6 +127,15 @@ enum Command {
         #[arg(long)]
         divider_thickness: Option<f64>,
     },
+    /// Write the fit test strip for a material of some thickness: two rows of
+    /// slots and a key, cut as drawn, to find the kerf and the snug fit.
+    FitTest {
+        /// Where to write, ending in .svg or .lbrn2
+        output: PathBuf,
+        /// Material thickness in mm, as measured
+        #[arg(long, default_value_t = 3.0)]
+        thickness: f64,
+    },
     /// Turn a saved project into files a laser can cut, one per sheet.
     Export {
         /// The project file to read
@@ -178,6 +187,7 @@ fn main() -> ExitCode {
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
         Command::License(command) => license(command),
         Command::Export { project, output } => export(&project, &output),
+        Command::FitTest { output, thickness } => fit_test(&output, thickness),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -219,6 +229,17 @@ fn sample_box(
     Ok(())
 }
 
+fn fit_test(output: &Path, thickness: f64) -> Outcome {
+    let format = boxcad_core::export::Format::of(output).ok_or("the output must end in .svg or .lbrn2")?;
+    let mut design = boxcad_core::session::new_design();
+    let material = design.document().materials[0].id;
+    design.set_material_numbers(material, thickness, 0.0)?;
+    design.export_fit_test(material, output, format)?;
+    let strip = boxcad_core::fit_test::strip(thickness);
+    println!("Wrote {} ({:.1} × {:.1} mm)", output.display(), strip.size[0], strip.size[1]);
+    Ok(())
+}
+
 fn info(path: &Path) -> Outcome {
     let doc = file::load(path)?;
     println!("{} ({})", doc.name, path.display());
@@ -226,8 +247,8 @@ fn info(path: &Path) -> Outcome {
     println!("  materials: {}", doc.materials.len());
     for m in &doc.materials {
         println!(
-            "    {}: {} mm thick, kerf {} mm, joint clearance {} mm, sheet {} × {} mm",
-            m.name, m.thickness, m.kerf, m.joint_clearance, m.sheet.width, m.sheet.length
+            "    {}: {} mm thick, kerf {} mm, joint clearance {} mm snug, {} press, {} loose, sheet {} × {} mm",
+            m.name, m.thickness, m.kerf, m.joint_clearance, m.press_clearance, m.loose_clearance, m.sheet.width, m.sheet.length
         );
     }
     println!("  sketches: {}", doc.sketches.len());
@@ -279,7 +300,12 @@ fn info(path: &Path) -> Outcome {
             boxcad_core::joints::Made::HalfLap => format!("half-lap, {} slotted from above", j.names[0]),
             boxcad_core::joints::Made::Butt => "butt".to_owned(),
         };
-        let chosen = if j.chosen { ", as chosen" } else { "" };
+        let fit = match j.fit {
+            boxcad_core::Fit::Press => ", press fit",
+            boxcad_core::Fit::Snug => "",
+            boxcad_core::Fit::Loose => ", loose fit",
+        };
+        let chosen = if j.chosen { format!("{fit}, as chosen") } else { String::new() };
         let how = if j.meeting == boxcad_core::joints::Meeting::Cross { "crossing" } else { "into" };
         println!("    {} {how} {}: {:.2} mm long, {made}{chosen}", j.names[0], j.names[1], j.length);
         if let Some(problem) = &j.problem {

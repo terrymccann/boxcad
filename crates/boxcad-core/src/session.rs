@@ -13,7 +13,7 @@ use crate::license::{Date, LicenseStore, Standing};
 use crate::attach::{attachment_of, floor_for_wall, floor_redrawn, outward, room_between, side_of_attachment, span_of};
 use crate::id::AttachmentId;
 use crate::model::{
-    Along, Attachment, DisplayUnits, Document, Grain, Joint, Span, JointEnd, JointKind, Material, Panel, Plane, SheetSize, Sketch,
+    Along, Attachment, DisplayUnits, Document, Fit, Grain, Joint, Span, JointEnd, JointKind, Material, Panel, Plane, SheetSize, Sketch,
     ThicknessSide,
 };
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
@@ -70,6 +70,8 @@ pub enum SessionError {
     MaterialInUse(String, String, &'static str),
     #[error("A design needs at least one material")]
     LastMaterial,
+    #[error("The {0} row has no slot {1}. Count from 1 at the end with the cut-off corner, up to {2}")]
+    NoSuchSlot(&'static str, u32, u32),
     #[error("Press an upright panel to stand a divider against it")]
     NotAWall,
     #[error("There is no panel facing that one for a divider to reach")]
@@ -116,6 +118,9 @@ pub enum Request {
         finger_width: Option<f64>,
         #[serde(default)]
         finger_count: Option<u32>,
+        /// How tightly it goes together. Left out, each joint keeps its own.
+        #[serde(default)]
+        fit: Option<Fit>,
     },
     /// Make the same choice for several joints at once, each named by its two panels.
     SetJoints {
@@ -125,6 +130,26 @@ pub enum Request {
         finger_width: Option<f64>,
         #[serde(default)]
         finger_count: Option<u32>,
+        /// How tightly it goes together. Left out, each joint keeps its own.
+        #[serde(default)]
+        fit: Option<Fit>,
+    },
+    /// Choose how tightly several joints go together, each named by its two
+    /// panels, leaving everything else about them as it is.
+    SetJointsFit { joints: Vec<[PanelId; 2]>, fit: Fit },
+    /// The room a material gives a press, a snug and a loose joint, in millimeters.
+    SetMaterialFits { id: MaterialId, press: f64, snug: f64, loose: f64 },
+    /// Write a material's fit test strip, to cut and try.
+    ExportFitTest { id: MaterialId, path: PathBuf, format: Format },
+    /// Set a material's kerf and fits from its cut fit test: the first slot
+    /// of each row that the key's tab goes into, counting from 1 at the end
+    /// with the cut-off corner. A row left out is left as it is.
+    ApplyFitTest {
+        id: MaterialId,
+        #[serde(default)]
+        kerf_slot: Option<u32>,
+        #[serde(default)]
+        thickness_slot: Option<u32>,
     },
     /// The size of the sheets a material comes in, in millimeters.
     SetMaterialSheet { id: MaterialId, width: f64, length: f64 },
@@ -327,7 +352,7 @@ impl App {
                 self.design.add_material(&entry).map_err(|problem| problem.to_string())?;
             }
             Request::RemoveMaterialFromLibrary { name } => self.library.remove(&name)?,
-            Request::Export { .. } if !self.standing().may_export() => {
+            Request::Export { .. } | Request::ExportFitTest { .. } if !self.standing().may_export() => {
                 return Err("The trial has ended. Enter a license to export".to_owned());
             }
             design_request => {
@@ -351,6 +376,8 @@ pub fn new_design() -> History {
         sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
+        press_clearance: -0.05,
+        loose_clearance: 0.05,
     };
     document.apply(Edit::add(Item::Material(birch))).expect("the starting material is valid");
     History::new(document)
@@ -374,6 +401,8 @@ pub struct Snapshot {
     /// The material new panels are drawn in.
     pub drawing_material: Option<MaterialId>,
     pub scene: Scene,
+    /// The fit test strip of the material being drawn in, to picture it.
+    pub fit_strip: Option<crate::fit_test::Strip>,
     /// The parts as they will be cut, laid out on sheets.
     pub flat: Flat,
     /// What the move just asked for snapped to, if it was a move and it snapped.
@@ -416,12 +445,16 @@ impl History {
             Request::SetMaterialClearance { id, clearance } => {
                 self.set_material_clearance(id, clearance).map_err(Into::into)
             }
-            Request::SetJoint { a, b, kind, finger_width, finger_count } => {
-                self.set_joint(a, b, kind, finger_width, finger_count)
+            Request::SetJoint { a, b, kind, finger_width, finger_count, fit } => {
+                self.choose_joints("Change joint", &[[a, b]], kind, finger_width, finger_count, fit)
             }
-            Request::SetJoints { joints, kind, finger_width, finger_count } => {
-                self.set_joints(&joints, kind, finger_width, finger_count)
+            Request::SetJoints { joints, kind, finger_width, finger_count, fit } => {
+                self.choose_joints("Change joints", &joints, kind, finger_width, finger_count, fit)
             }
+            Request::SetJointsFit { joints, fit } => self.set_joints_fit(&joints, fit),
+            Request::SetMaterialFits { id, press, snug, loose } => self.set_material_fits(id, press, snug, loose),
+            Request::ExportFitTest { id, path, format } => self.export_fit_test(id, &path, format),
+            Request::ApplyFitTest { id, kerf_slot, thickness_slot } => self.apply_fit_test(id, kerf_slot, thickness_slot),
             Request::SetMaterialSheet { id, width, length } => {
                 self.set_material_sheet(id, width, length).map_err(Into::into)
             }
@@ -515,6 +548,7 @@ impl History {
             materials: document.materials.clone(),
             drawing_material: self.drawing_material().map(|m| m.id),
             scene: scene_of(document, &built),
+            fit_strip: self.drawing_material().map(|m| crate::fit_test::strip(m.thickness)),
             flat: flat_of(document, &built),
             snaps: Vec::new(),
         }
@@ -564,6 +598,8 @@ impl History {
             sheet: entry.sheet,
             grain: entry.grain,
             joint_clearance: entry.joint_clearance,
+            press_clearance: entry.press_clearance,
+            loose_clearance: entry.loose_clearance,
         };
         let id = material.id;
         self.apply("Add material", Edit::add(Item::Material(material)))?;
@@ -1171,6 +1207,70 @@ impl History {
         self.apply("Change joint clearance", Edit::Replace(Item::Material(changed)))
     }
 
+    /// The room a material gives a press, a snug and a loose joint, in millimeters.
+    pub fn set_material_fits(&mut self, id: MaterialId, press: f64, snug: f64, loose: f64) -> Result<(), SessionError> {
+        let current = self.document().material(id).ok_or(SessionError::NoSuchMaterial)?;
+        let changed = Material { press_clearance: press, joint_clearance: snug, loose_clearance: loose, ..current.clone() };
+        if &changed == current {
+            return Ok(());
+        }
+        Ok(self.apply("Change fit", Edit::Replace(Item::Material(changed)))?)
+    }
+
+    /// Write a material's fit test strip and key to a file, cut as drawn.
+    pub fn export_fit_test(&self, id: MaterialId, path: &std::path::Path, format: Format) -> Result<(), SessionError> {
+        let material = self.document().material(id).ok_or(SessionError::NoSuchMaterial)?;
+        let sheet = crate::fit_test::sheet(material);
+        let file = path.with_extension(format.extension());
+        std::fs::write(&file, crate::export::render(&sheet, format))
+            .map_err(|e| file_error("export", &file, crate::file::FileError::Io(e)))
+    }
+
+    /// Set a material's kerf and fits from its cut fit test, as one undo
+    /// step. Press and loose are set one step either side of the new snug.
+    pub fn apply_fit_test(&mut self, id: MaterialId, kerf_slot: Option<u32>, thickness_slot: Option<u32>) -> Result<(), SessionError> {
+        use crate::fit_test::{KERF_SLOTS, THICKNESS_SLOTS, kerf_of, snug_of};
+        let current = self.document().material(id).ok_or(SessionError::NoSuchMaterial)?;
+        let mut changed = current.clone();
+        if let Some(slot) = kerf_slot {
+            changed.kerf = kerf_of(slot).ok_or(SessionError::NoSuchSlot("kerf", slot, KERF_SLOTS))?;
+        }
+        if let Some(slot) = thickness_slot {
+            // The room a slot gives depends on the kerf: the one just picked, or the one typed.
+            let snug = snug_of(slot, changed.kerf).ok_or(SessionError::NoSuchSlot("thickness", slot, THICKNESS_SLOTS))?;
+            let (press, loose) = crate::model::fits_around(snug);
+            (changed.press_clearance, changed.joint_clearance, changed.loose_clearance) = (press, snug, loose);
+        }
+        if &changed == current {
+            return Ok(());
+        }
+        Ok(self.commit("Apply fit test", None, Edit::Replace(Item::Material(changed)))?)
+    }
+
+    /// Choose how tightly several joints go together, as one undo step. Each
+    /// is named by its two panels, in either order, and keeps its kind and
+    /// its fingers.
+    pub fn set_joints_fit(&mut self, joints: &[[PanelId; 2]], fit: Fit) -> Result<(), SessionError> {
+        let built = crate::joints::build(self.document());
+        let mut edits = Vec::new();
+        for &[a, b] in joints {
+            let met = built.joints.iter().find(|j| (j.panels == [a, b]) || (j.panels == [b, a])).ok_or(SessionError::NoSuchJoint)?;
+            match self.document().joint_between(a, b).cloned() {
+                Some(old) if old.fit != fit => edits.push(Edit::Replace(Item::Joint(Joint { fit, ..old }))),
+                Some(_) => {}
+                None => {
+                    let [a, b] = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
+                    let id = JointId(self.allocate_id());
+                    edits.push(Edit::add(Item::Joint(Joint { id, a, b, kind: JointKind::Finger, finger_width: None, finger_count: None, fit })));
+                }
+            }
+        }
+        match edits.len() {
+            0 => Ok(()),
+            _ => Ok(self.apply(if joints.len() == 1 { "Change fit" } else { "Change fits" }, Edit::Group(edits))?),
+        }
+    }
+
     /// Choose how two panels that meet are joined: the kind of joint and,
     /// for fingers, a width to aim for or an exact count. `None` leaves either
     /// to the app. The choice is kept in the design and follows the panels.
@@ -1182,7 +1282,7 @@ impl History {
         finger_width: Option<f64>,
         finger_count: Option<u32>,
     ) -> Result<(), SessionError> {
-        self.choose_joints("Change joint", &[[a, b]], kind, finger_width, finger_count)
+        self.choose_joints("Change joint", &[[a, b]], kind, finger_width, finger_count, None)
     }
 
     /// Make the same choice for several joints at once, as one undo step.
@@ -1194,7 +1294,7 @@ impl History {
         finger_width: Option<f64>,
         finger_count: Option<u32>,
     ) -> Result<(), SessionError> {
-        self.choose_joints("Change joints", joints, kind, finger_width, finger_count)
+        self.choose_joints("Change joints", joints, kind, finger_width, finger_count, None)
     }
 
     fn choose_joints(
@@ -1204,6 +1304,7 @@ impl History {
         kind: JointKind,
         finger_width: Option<f64>,
         finger_count: Option<u32>,
+        fit: Option<Fit>,
     ) -> Result<(), SessionError> {
         let built = crate::joints::build(self.document());
         let mut edits = Vec::new();
@@ -1220,14 +1321,15 @@ impl History {
             }
             match self.document().joint_between(a, b).cloned() {
                 Some(old) => {
-                    let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count };
+                    let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count, fit: fit.unwrap_or(old.fit) };
                     if new != old {
                         edits.push(Edit::Replace(Item::Joint(new)));
                     }
                 }
                 None => {
                     let id = JointId(self.allocate_id());
-                    edits.push(Edit::add(Item::Joint(Joint { id, a: ends[0], b: ends[1], kind, finger_width, finger_count })));
+                    let fit = fit.unwrap_or_default();
+                    edits.push(Edit::add(Item::Joint(Joint { id, a: ends[0], b: ends[1], kind, finger_width, finger_count, fit })));
                 }
             }
         }
@@ -2900,6 +3002,55 @@ mod tests {
     fn app_first_run_on(first_run: &str, seller: &crate::license::testing::Seller) -> App {
         let license = LicenseStore::open(None, &[&seller.public_key()], first_run.parse().unwrap());
         App::with(license, clock, "2026-11-28".parse().unwrap())
+    }
+
+    #[test]
+    fn a_cut_fit_test_sets_the_kerf_and_the_fits_in_one_step() {
+        let mut h = new_design();
+        let birch = h.document().materials[0].id;
+        let before = h.undo_labels().count();
+        // The tab first goes into the fifth kerf slot and the seventh thickness slot.
+        h.apply_fit_test(birch, Some(5), Some(7)).unwrap();
+        let m = h.document().material(birch).unwrap().clone();
+        assert!((m.kerf - 0.2).abs() < 1e-12);
+        // That slot is drawn 0.1 under the typed thickness and comes out 0.2 wider.
+        assert_eq!((m.press_clearance, m.joint_clearance, m.loose_clearance), (0.05, 0.1, 0.15));
+        assert_eq!((h.undo_labels().count(), h.next_undo()), (before + 1, Some("Apply fit test")));
+
+        // One row alone leaves the other's numbers as they are; the thickness row uses the kerf in hand.
+        h.apply_fit_test(birch, None, Some(5)).unwrap();
+        let m = h.document().material(birch).unwrap();
+        assert_eq!((m.kerf, m.joint_clearance), (0.2, 0.0));
+        h.apply_fit_test(birch, None, None).unwrap();
+        assert_eq!(
+            h.apply_fit_test(birch, Some(10), None).unwrap_err().to_string(),
+            "The kerf row has no slot 10. Count from 1 at the end with the cut-off corner, up to 9"
+        );
+        assert_eq!(
+            h.apply_fit_test(birch, None, Some(0)).unwrap_err().to_string(),
+            "The thickness row has no slot 0. Count from 1 at the end with the cut-off corner, up to 13"
+        );
+        assert!(matches!(h.apply_fit_test(MaterialId(999), Some(1), None), Err(SessionError::NoSuchMaterial)));
+    }
+
+    #[test]
+    fn the_fit_test_strip_is_written_for_cutting_and_is_locked_with_export() {
+        let seller = crate::license::testing::Seller::new();
+        let mut trial = app_first_run_on("2026-12-01", &seller);
+        let s = trial.request(Request::Snapshot).unwrap();
+        let birch = s.design.materials[0].id;
+        assert_eq!(s.design.fit_strip.as_ref().map(|strip| (strip.kerf_slots.len(), strip.thickness_slots.len())), Some((9, 13)));
+        let path = temp("fit-test.svg");
+        trial.request(Request::ExportFitTest { id: birch, path: path.clone(), format: Format::Svg }).unwrap();
+        let svg = std::fs::read_to_string(&path).unwrap();
+        assert!(svg.contains("Fit test strip") && svg.contains("Birch ply fit test"));
+        assert!(svg.contains("adjusted for a 0 mm kerf"), "the strip is cut as drawn");
+        assert_eq!(svg.matches("<path").count(), 9 + 13 + 2);
+        std::fs::remove_file(path).unwrap();
+
+        let mut ended = app_first_run_on("2026-10-01", &seller);
+        let refusal = ended.request(Request::ExportFitTest { id: birch, path: temp("no.svg"), format: Format::Svg }).unwrap_err();
+        assert_eq!(refusal, "The trial has ended. Enter a license to export");
     }
 
     fn export_to(path: &std::path::Path) -> Request {

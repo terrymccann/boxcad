@@ -54,11 +54,11 @@ thickness deep and have anything left, so none of its joints are cut.
 The joint card can also give one joint's settings to every joint on either of
 its panels, or to every joint in the design, as a single undo step.
 
-Joint clearance is a number on the material. It widens every notch by that
-much and leaves the tabs alone. Zero cuts tabs and notches the same size, which
-with a correct kerf is a tight fit. A negative clearance makes notches
-narrower than their tabs, for a press fit. The fit test will replace typing
-this number.
+Joint clearance is the room a material gives a joint. It widens every notch by
+that much and leaves the tabs alone. Zero cuts tabs and notches the same size,
+which with a correct kerf is a tight fit. A negative clearance makes notches
+narrower than their tabs. Each material has three, one for each fit a joint
+can have, and the fit test sets them: see "Fit: press, snug and loose".
 
 ## Moving, copying and snapping
 
@@ -163,6 +163,52 @@ panel it takes. Fingers are counted from the thicker of the two.
 
 Flat parts shows a sheet, or several, for each material, and export writes
 them as separate files.
+
+## Fit: press, snug and loose
+
+Each material says how much extra room a joint needs for each of three fits:
+
+- Press: tapped together, and stays together without glue.
+- Snug: pushed together by hand, with no play. Every joint is snug unless
+  another fit is chosen for it.
+- Loose: drops together easily, for parts that come apart again.
+
+The room is in the material card under Fit. It is added to the width of every
+notch and slot cut for a joint of that fit; tabs and fingers stay as drawn. A
+negative number makes a joint tighter than drawn.
+
+To give a joint another fit, pick it with the Joint tool and choose Press,
+Snug or Loose in its card. The buttons under "Use these settings for" give the
+same fit, with the rest of the joint's settings, to other joints. Where two
+materials meet, the room comes from the material the notch or slot is cut in.
+
+## The fit test
+
+The fit test finds a material's kerf and its snug fit from one small cut. It
+is in the material card under Fit.
+
+1. Measure the sheet with calipers and type its thickness first: the strip is
+   drawn for that thickness.
+2. Save the strip, as SVG or for LightBurn, and cut it from that material with
+   kerf offset off in the laser software. The strip is cut exactly as drawn,
+   because the kerf is what it measures. Two pieces come out: the strip, with
+   two rows of slots, and a small key with a tab.
+3. Top row, nine slots: push the tab into the slots across its width, starting
+   at the end of the strip with the cut-off corner, where the slots are
+   tightest. Choose the first slot it goes into with a firm push. This gives
+   the kerf.
+4. Bottom row, thirteen slots: turn the key a quarter turn, so the tab goes in
+   through its thickness, and do the same. This gives the snug fit.
+5. Apply fit test. The kerf and the snug fit are set, and press and loose are
+   set one step, 0.05 mm, either side of snug. All of it is one undo step, and
+   any of the three can be typed over afterward.
+
+Small notches in the strip's long edges mark the fifth slot of the top row and
+the fifth and tenth of the bottom row, to make counting easier.
+
+Either row can be left at "Not tried"; only the rows chosen are applied. If
+the kerf row is left out, the bottom row is worked out with the kerf already
+typed. Cut a new strip after changing the thickness, and for each material.
 
 ## The materials library
 

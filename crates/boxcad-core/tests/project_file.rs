@@ -3,7 +3,7 @@
 
 use boxcad_core::file::{self, FileError};
 use boxcad_core::{
-    Along, Attachment, AttachmentId, DisplayUnits, Document, Edit, Entity, EntityId, Grain, Item, Joint, JointEnd, JointId, JointKind, Material,
+    Along, Attachment, AttachmentId, DisplayUnits, Document, Edit, Entity, EntityId, Fit, Grain, Item, Joint, JointEnd, JointId, JointKind, Material,
     MaterialId, ModelError, Panel, PanelId, Parameter, ParameterId, ParameterUnit, Plane, Shape, SheetSize, Sketch,
     SketchId, Span, ThicknessSide,
 };
@@ -20,6 +20,8 @@ const V3_FIXTURE: &str = include_str!("fixtures/box-v3.boxcad");
 const V4_FIXTURE: &str = include_str!("fixtures/walls-v4.boxcad");
 /// A box with two dividers, one kept at a distance and one at a share, saved by version 5.
 const V5_FIXTURE: &str = include_str!("fixtures/divided-v5.boxcad");
+/// The same layout with a press and a loose clearance per material and a fit per chosen joint.
+const V6_FIXTURE: &str = include_str!("fixtures/fits-v6.boxcad");
 
 /// A document that uses every kind of thing the model has, with numbers that
 /// are awkward to write as decimals.
@@ -35,6 +37,8 @@ fn busy_document() -> Document {
         sheet: SheetSize { width: 600.0, length: 400.0 },
         grain: Grain::AlongWidth,
         joint_clearance: 0.1 - 0.3,
+        press_clearance: -0.25,
+        loose_clearance: -0.15,
     };
     let acrylic = Material {
         id: MaterialId(id()),
@@ -44,6 +48,8 @@ fn busy_document() -> Document {
         sheet: SheetSize { width: 304.8, length: 25.4 * 12.0 },
         grain: Grain::None,
         joint_clearance: 0.0,
+        press_clearance: -0.05,
+        loose_clearance: 0.05,
     };
 
     let outline_id = SketchId(id());
@@ -88,6 +94,7 @@ fn busy_document() -> Document {
         kind: JointKind::Finger,
         finger_width: Some(25.4 / 3.0),
         finger_count: Some(7),
+        fit: Fit::Loose,
     };
 
     let held = Attachment { id: AttachmentId(id()), panel: lid.id, to: base.id, edge: sides[2] };
@@ -211,28 +218,47 @@ fn a_version_4_file_still_opens() {
 }
 
 #[test]
-fn the_file_layout_has_not_drifted_from_version_5() {
-    // If this fails, the layout changed: raise file::VERSION, add a migration
-    // step, and add a new fixture. Do not edit the old ones.
+fn a_version_5_file_still_opens() {
+    // Version 5 had one joint clearance per material and no fit per joint.
+    assert!(!V5_FIXTURE.contains("press_clearance") && !V5_FIXTURE.contains("\"fit\""));
     let doc = file::from_json(V5_FIXTURE).unwrap();
-    let mut written: Value = serde_json::from_str(&file::to_json(&doc).unwrap()).unwrap();
-    let mut fixture: Value = serde_json::from_str(V5_FIXTURE).unwrap();
-    for file in [&mut written, &mut fixture] {
-        file.as_object_mut().unwrap().remove("app_version");
-    }
-    assert_eq!(written, fixture);
-    assert_eq!(file::VERSION, 5);
     // The fixture holds a box and two dividers, each kept in place a different way.
     assert_eq!((doc.panels.len(), doc.attachments.len()), (7, 4));
     let places: Vec<Along> = doc.spans.iter().map(|s| s.at).collect();
     assert_eq!(places, [Along::Offset(20.0), Along::Share(0.5)]);
+    // Its joints were all cut with the one clearance, and still are: they
+    // read as snug, with press and loose one step either side.
+    let m = &doc.materials[0];
+    assert_eq!((m.press_clearance, m.loose_clearance), (m.joint_clearance - 0.05, m.joint_clearance + 0.05));
+    assert!(doc.joints.iter().all(|j| j.fit == Fit::Snug));
+    assert_eq!(file::from_json(&file::to_json(&doc).unwrap()).unwrap(), doc);
+}
+
+#[test]
+fn the_file_layout_has_not_drifted_from_version_6() {
+    // If this fails, the layout changed: raise file::VERSION, add a migration
+    // step, and add a new fixture. Do not edit the old ones.
+    let doc = file::from_json(V6_FIXTURE).unwrap();
+    let mut written: Value = serde_json::from_str(&file::to_json(&doc).unwrap()).unwrap();
+    let mut fixture: Value = serde_json::from_str(V6_FIXTURE).unwrap();
+    for file in [&mut written, &mut fixture] {
+        file.as_object_mut().unwrap().remove("app_version");
+    }
+    assert_eq!(written, fixture);
+    assert_eq!(file::VERSION, 6);
+    // The fixture holds a box with a divider in a second material, typed fits and two chosen joints.
+    assert_eq!((doc.panels.len(), doc.materials.len()), (6, 2));
+    let m = &doc.materials[0];
+    assert_eq!((m.press_clearance, m.joint_clearance, m.loose_clearance), (-0.02, 0.05, 0.15));
+    let fits: Vec<Fit> = doc.joints.iter().map(|j| j.fit).collect();
+    assert_eq!(fits, [Fit::Press, Fit::Loose]);
 }
 
 #[test]
 fn a_file_from_a_newer_app_is_refused_with_a_clear_message() {
-    let newer = V5_FIXTURE.replacen("\"version\": 5", "\"version\": 6", 1);
+    let newer = V6_FIXTURE.replacen("\"version\": 6", "\"version\": 7", 1);
     let problem = file::from_json(&newer).unwrap_err();
-    assert!(matches!(problem, FileError::NewerVersion { found: 6, supported: 5 }));
+    assert!(matches!(problem, FileError::NewerVersion { found: 7, supported: 6 }));
     assert!(problem.to_string().contains("Update Box CAD"));
 }
 
