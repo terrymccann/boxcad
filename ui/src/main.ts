@@ -1,7 +1,7 @@
 import "@fontsource-variable/inter";
 import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { askAboutChanges, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
+import { askAboutChanges, chooseFileForFitTest, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
 import { BoxToolCard } from "./box-tool-card";
 import { DividerToolCard } from "./divider-tool-card";
 import { FlatCard } from "./flat-card";
@@ -417,7 +417,22 @@ const materialCard = new MaterialCard(workspace, {
   addFromLibrary: (name) => change(api.addMaterialFromLibrary(name)),
   removeFromLibrary: (name) => change(api.removeMaterialFromLibrary(name)),
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
-  setClearance: (id, clearance) => change(api.setMaterialClearance(id, clearance)),
+  setFits: (id, press, snug, loose) => change(api.setMaterialFits(id, press, snug, loose)),
+  saveFitTest: async (id, name, format) => {
+    // Past the trial, anything that writes a file to cut leads to the license card.
+    if (current && !mayExport(current)) {
+      openLicense();
+      return;
+    }
+    const path = await chooseFileForFitTest(name, format);
+    if (!path) return;
+    await change(api.exportFitTest(id, path, format));
+    confirmDone("Fit test saved. Cut it with kerf offset off");
+  },
+  applyFitTest: async (id, kerfSlot, thicknessSlot) => {
+    await change(api.applyFitTest(id, kerfSlot, thicknessSlot));
+    confirmDone("Fit test applied");
+  },
   setSheet: (id, width, length) => change(api.setMaterialSheet(id, width, length)),
   setUnits: (units) => change(api.setDisplayUnits(units)),
   closed: () => pills.setMaterialOpen(false),
@@ -474,7 +489,8 @@ const moveCard = new MoveCard(workspace, {
 });
 const jointCard = new JointCard(workspace, {
   set: (a, b, kind, width, count) => change(api.setJoint(a, b, kind, width, count)),
-  setMany: (joints, kind, width, count) => change(api.setJoints(joints, kind, width, count)),
+  setMany: (joints, kind, width, count, fit) => change(api.setJoints(joints, kind, width, count, fit)),
+  setFit: (a, b, fit) => change(api.setJointsFit([[a, b]], fit)),
   closed: () => {
     if (pickedJoint) pickJoint(null);
   },

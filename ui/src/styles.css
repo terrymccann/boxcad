@@ -1109,3 +1109,51 @@ input {
 .library-button:active {
   background: var(--track);
 }
+
+/* ---- Fit test ----------------------------------------------------------- */
+
+.library h3 {
+  margin: 14px 0 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.card-steps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+}
+
+.card-steps li + li {
+  margin-top: 4px;
+}
+
+.fit-picture {
+  margin-top: 10px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--track);
+}
+
+.fit-picture svg {
+  display: block;
+  width: 100%;
+}
+
+.fit-picture polygon {
+  fill: var(--surface);
+  stroke: var(--label);
+  stroke-width: 0.6;
+}
+
+.fit-picture rect {
+  fill: var(--track);
+  stroke: var(--label);
+  stroke-width: 0.5;
+}
+
+.fit-picture rect.picked {
+  fill: var(--accent);
+  stroke: var(--accent);
+  stroke-width: 2;
+}

@@ -8,7 +8,7 @@ use crate::model::{Shape, Sketch};
 const TOLERANCE: f64 = 1e-6;
 
 /// An axis-aligned rectangle in a sketch plane's x and y.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Rect {
     pub min: [f64; 2],
     pub max: [f64; 2],

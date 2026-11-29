@@ -220,6 +220,8 @@ mod tests {
             sheet: SheetSize { width: 600.0, length: 400.0 },
             grain: Grain::None,
             joint_clearance: 0.0,
+            press_clearance: -0.05,
+            loose_clearance: 0.05,
         }
     }
 

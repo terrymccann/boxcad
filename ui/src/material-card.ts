@@ -1,10 +1,11 @@
 // The material card: the design's materials, one shown at a time. For the one
 // shown: its name, the sheet's measured thickness, the laser's kerf and the
 // sheet's size, as exact numbers. New panels are drawn in the one shown. It
-// also holds the library of materials kept on this machine, and the units
-// lengths are shown in. It opens from the readout pill.
+// also holds the room each fit of joint needs with the fit test that finds it,
+// the library of materials kept on this machine, and the units lengths are
+// shown in. It opens from the readout pill.
 
-import type { LibraryEntry, Material, Snapshot, Units } from "./api";
+import type { FitStrip, LibraryEntry, Material, Snapshot, Units } from "./api";
 import { CardFrame, numberField, onCommit, selectField, setChoices, textField } from "./fields";
 import { icon } from "./icons";
 import { formatLength, parseLength } from "./units";
@@ -19,8 +20,12 @@ export interface MaterialActions {
   delete(id: number): Promise<void>;
   /** Thickness and kerf in millimeters. Rejects with the reason if refused. */
   setNumbers(id: number, thickness: number, kerf: number): Promise<void>;
-  /** The extra room cut into slots and notches, in millimeters. */
-  setClearance(id: number, clearance: number): Promise<void>;
+  /** The extra room cut into the slots and notches of a press, a snug and a loose joint, in millimeters. */
+  setFits(id: number, press: number, snug: number, loose: number): Promise<void>;
+  /** Ask where, then write this material's fit test strip. */
+  saveFitTest(id: number, name: string, format: "svg" | "lbrn2"): Promise<void>;
+  /** Set kerf and fits from the first slot of each row the key's tab went into. Null leaves a row out. */
+  applyFitTest(id: number, kerfSlot: number | null, thicknessSlot: number | null): Promise<void>;
   /** Sheet width and length in millimeters. */
   setSheet(id: number, width: number, length: number): Promise<void>;
   /** Keep a copy of this material in the library on this machine. */
@@ -39,7 +44,15 @@ export class MaterialCard {
   private name = textField("Name");
   private thickness = numberField("Thickness");
   private kerf = numberField("Kerf");
-  private clearance = numberField("Joint clearance");
+  private fit = document.createElement("details");
+  private fitTitle = document.createElement("summary");
+  private press = numberField("Press fit");
+  private snug = numberField("Snug fit");
+  private loose = numberField("Loose fit");
+  private picture = document.createElement("div");
+  private kerfRow = selectField("Top row");
+  private thicknessRow = selectField("Bottom row");
+  private strip: FitStrip | null = null;
   private sheetWidth = numberField("Sheet width");
   private sheetLength = numberField("Sheet length");
   private library = document.createElement("details");
@@ -84,7 +97,9 @@ export class MaterialCard {
     for (const field of [this.thickness, this.kerf]) {
       onCommit(field.input, () => this.commit(), () => this.fill());
     }
-    onCommit(this.clearance.input, () => this.commitClearance(), () => this.fill());
+    for (const field of [this.press, this.snug, this.loose]) {
+      onCommit(field.input, () => this.commitFits(), () => this.fill());
+    }
     for (const field of [this.sheetWidth, this.sheetLength]) {
       onCommit(field.input, () => this.commitSheet(), () => this.fill());
     }
@@ -99,6 +114,51 @@ export class MaterialCard {
     const pair = document.createElement("div");
     pair.className = "card-buttons";
     pair.append(add, remove);
+
+    // The room each fit needs, and the test strip that finds it.
+    this.fit.className = "library";
+    const room = document.createElement("p");
+    room.className = "card-caption";
+    room.textContent = "Extra room cut into slots and notches, for each fit a joint can have.";
+    const test = document.createElement("h3");
+    test.textContent = "Fit test";
+    const how = document.createElement("ol");
+    how.className = "card-steps";
+    for (const step of [
+      "Save the strip and cut it from this material, with kerf offset off in your laser software.",
+      "Push the key's tab into the top row, starting at the end with the cut-off corner. Choose the first slot it goes into with a firm push.",
+      "Turn the key a quarter turn and do the same in the bottom row.",
+    ]) {
+      const item = document.createElement("li");
+      item.textContent = step;
+      how.appendChild(item);
+    }
+    this.picture.className = "fit-picture";
+    const saves = document.createElement("div");
+    saves.className = "card-buttons";
+    for (const [format, label] of [["svg", "Save SVG"], ["lbrn2", "Save LightBurn"]] as const) {
+      const save = cardButton(label);
+      save.setAttribute("aria-label", `Save the fit test strip as ${format === "svg" ? "an SVG drawing" : "a LightBurn project"}`);
+      save.addEventListener("click", () => this.withMaterial((m) => this.actions.saveFitTest(m.id, m.name, format)));
+      saves.appendChild(save);
+    }
+    for (const row of [this.kerfRow, this.thicknessRow]) row.select.addEventListener("change", () => this.drawStrip());
+    const apply = cardButton("Apply fit test");
+    apply.addEventListener("click", () => {
+      const pick = (select: HTMLSelectElement) => (select.value ? Number(select.value) : null);
+      const [kerf, thickness] = [pick(this.kerfRow.select), pick(this.thicknessRow.select)];
+      if (kerf === null && thickness === null) {
+        this.frame.fail("Choose a slot in at least one row first");
+        return;
+      }
+      this.withMaterial(async (m) => {
+        await this.actions.applyFitTest(m.id, kerf, thickness);
+        this.kerfRow.select.value = this.thicknessRow.select.value = "";
+        this.drawStrip();
+      });
+    });
+    this.fit.append(this.fitTitle, room, this.press.row, this.snug.row, this.loose.row, test, how, this.picture, saves, this.kerfRow.row, this.thicknessRow.row, apply);
+    this.fit.addEventListener("toggle", () => this.frame.settle());
 
     // The library: materials kept on this machine, for any design to copy.
     this.library.className = "library";
@@ -118,10 +178,10 @@ export class MaterialCard {
       this.name.row,
       this.thickness.row,
       this.kerf.row,
-      this.clearance.row,
       this.sheetWidth.row,
       this.sheetLength.row,
       pair,
+      this.fit,
       this.library,
       unitsRow,
     );
@@ -141,6 +201,12 @@ export class MaterialCard {
     this.materials = snapshot.materials;
     this.material = snapshot.materials.find((m) => m.id === snapshot.drawing_material) ?? snapshot.materials[0] ?? null;
     this.shelf = snapshot.library;
+    // A different material, or a new thickness, means a different strip: old picks no longer apply.
+    const strip = snapshot.fit_strip;
+    if (JSON.stringify(strip) !== JSON.stringify(this.strip)) {
+      this.strip = strip;
+      this.fillSlots();
+    }
     this.panels = snapshot.scene.panels.filter((p) => p.material_id === this.material?.id).length;
     this.units = snapshot.display_units;
     if (!this.shelf.some((e) => e.name === this.removing)) this.removing = null;
@@ -165,10 +231,14 @@ export class MaterialCard {
     this.name.input.value = material.name;
     this.thickness.input.value = formatLength(material.thickness, this.units, false);
     this.kerf.input.value = formatLength(material.kerf, this.units, false);
-    this.clearance.input.value = formatLength(material.joint_clearance, this.units, false);
+    this.press.input.value = formatLength(material.press_clearance, this.units, false);
+    this.snug.input.value = formatLength(material.joint_clearance, this.units, false);
+    this.loose.input.value = formatLength(material.loose_clearance, this.units, false);
+    this.fitTitle.textContent = `Fit: snug ${formatLength(material.joint_clearance, this.units)}`;
+    this.drawStrip();
     this.sheetWidth.input.value = formatLength(material.sheet.width, this.units, false);
     this.sheetLength.input.value = formatLength(material.sheet.length, this.units, false);
-    for (const field of [this.thickness, this.kerf, this.clearance, this.sheetWidth, this.sheetLength]) {
+    for (const field of [this.thickness, this.kerf, this.press, this.snug, this.loose, this.sheetWidth, this.sheetLength]) {
       field.unit.textContent = this.units;
     }
     for (const [units, button] of this.unitButtons) {
@@ -246,14 +316,45 @@ export class MaterialCard {
     this.withMaterial((m) => this.actions.setNumbers(m.id, thickness, kerf));
   }
 
-  /** Send the typed joint clearance to the core. */
-  private commitClearance() {
-    const clearance = parseLength(this.clearance.input.value, this.units);
-    if (clearance === null) {
-      this.frame.fail("Joint clearance must be a number");
+  /** Send the typed room for each fit to the core. */
+  private commitFits() {
+    const [press, snug, loose] = [this.press, this.snug, this.loose].map((f) => parseLength(f.input.value, this.units));
+    if (press === null || snug === null || loose === null) {
+      this.frame.fail(`${press === null ? "Press fit" : snug === null ? "Snug fit" : "Loose fit"} must be a number`);
       return;
     }
-    this.withMaterial((m) => this.actions.setClearance(m.id, clearance));
+    this.withMaterial((m) => this.actions.setFits(m.id, press, snug, loose));
+  }
+
+  /** List each row's slots to choose from, with nothing chosen. */
+  private fillSlots() {
+    const strip = this.strip;
+    if (!strip) return;
+    const kerfs = strip.kerfs.map((kerf, i) => ({ value: String(i + 1), label: `Slot ${i + 1}: kerf ${formatLength(kerf, this.units)}` }));
+    const slots = strip.thickness_slots.map((_, i) => ({ value: String(i + 1), label: `Slot ${i + 1}` }));
+    setChoices(this.kerfRow.select, [{ value: "", label: "Not tried" }, ...kerfs], "");
+    setChoices(this.thicknessRow.select, [{ value: "", label: "Not tried" }, ...slots], "");
+  }
+
+  /** Picture the strip as it is cut, with the chosen slot of each row marked. */
+  private drawStrip() {
+    const strip = this.strip;
+    if (!strip) {
+      this.picture.replaceChildren();
+      return;
+    }
+    const [width, height] = strip.size;
+    // The drawing's y runs up; the screen's runs down.
+    const points = (path: [number, number][]) => path.map(([x, y]) => `${x},${height - y}`).join(" ");
+    const picked = [Number(this.kerfRow.select.value) - 1, Number(this.thicknessRow.select.value) - 1];
+    const slot = (r: { min: [number, number]; max: [number, number] }, on: boolean) =>
+      `<rect class="${on ? "picked" : ""}" x="${r.min[0]}" y="${height - r.max[1]}" width="${r.max[0] - r.min[0]}" height="${r.max[1] - r.min[1]}"/>`;
+    this.picture.innerHTML =
+      `<svg viewBox="-1 -1 ${width + 2} ${height + 2}" role="img" aria-label="The fit test strip: two rows of slots, and the key with its tab">` +
+      `<polygon points="${points(strip.outline)}"/><polygon points="${points(strip.key)}"/>` +
+      strip.kerf_slots.map((r, i) => slot(r, i === picked[0])).join("") +
+      strip.thickness_slots.map((r, i) => slot(r, i === picked[1])).join("") +
+      "</svg>";
   }
 
   /** Send the typed sheet size to the core. */
@@ -273,6 +374,8 @@ function sameNumbers(a: LibraryEntry, b: LibraryEntry): boolean {
     a.thickness === b.thickness &&
     a.kerf === b.kerf &&
     a.joint_clearance === b.joint_clearance &&
+    a.press_clearance === b.press_clearance &&
+    a.loose_clearance === b.loose_clearance &&
     a.grain === b.grain &&
     a.sheet.width === b.sheet.width &&
     a.sheet.length === b.sheet.length

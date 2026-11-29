@@ -48,12 +48,56 @@ pub struct Material {
     /// Extra room cut into every slot and notch in this material, in
     /// millimeters, so a joint goes together as tightly or as easily as wanted.
     /// Zero cuts the two sides to the same size.
+    ///
+    /// This is the clearance of a snug joint, the fit every joint has unless
+    /// another is chosen for it.
     #[serde(default)]
     pub joint_clearance: f64,
+    /// The same for a joint chosen to be a press fit: tighter than snug.
+    pub press_clearance: f64,
+    /// The same for a joint chosen to be loose: easier than snug.
+    pub loose_clearance: f64,
+}
+
+impl Material {
+    /// The extra room cut into the slots and notches of a joint with this fit.
+    pub fn clearance(&self, fit: Fit) -> f64 {
+        match fit {
+            Fit::Press => self.press_clearance,
+            Fit::Snug => self.joint_clearance,
+            Fit::Loose => self.loose_clearance,
+        }
+    }
 }
 
 /// The most a joint clearance may be, either way, in millimeters.
 pub const MOST_CLEARANCE: f64 = 1.0;
+
+/// How far a press fit and a loose fit start from snug, in millimeters, and
+/// the step between one slot of the fit test and the next.
+pub const FIT_STEP: f64 = 0.05;
+
+/// The press and loose clearances that go with a snug one until the user
+/// types their own: one step either side, kept within what is allowed.
+pub fn fits_around(snug: f64) -> (f64, f64) {
+    // To a tenth of a micron, so that a step added to a typed number reads as typed.
+    let tidy = |room: f64| ((room * 1e4).round() / 1e4).clamp(-MOST_CLEARANCE, MOST_CLEARANCE);
+    (tidy(snug - FIT_STEP), tidy(snug + FIT_STEP))
+}
+
+/// How tightly a joint goes together. Each material says how much room each
+/// fit needs, from its fit test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Tapped together and staying together without glue.
+    Press,
+    /// Pushed together by hand with no play.
+    #[default]
+    Snug,
+    /// Dropping together easily, for parts that come apart again.
+    Loose,
+}
 
 /// A flat plane in space that a sketch is drawn on. `x_axis` and `y_axis` are
 /// unit vectors at right angles; the plane's normal is `x_axis` × `y_axis`.
@@ -215,6 +259,9 @@ pub struct Joint {
     /// `finger_width`. `None` leaves it to the app.
     #[serde(default)]
     pub finger_count: Option<u32>,
+    /// How tightly it goes together.
+    #[serde(default)]
+    pub fit: Fit,
 }
 
 impl Joint {
@@ -431,8 +478,11 @@ impl Document {
             not_negative(m.kerf, || "Material kerf".into())?;
             positive(m.sheet.width, || "Sheet width".into())?;
             positive(m.sheet.length, || "Sheet length".into())?;
-            if !(m.joint_clearance.is_finite() && m.joint_clearance.abs() <= MOST_CLEARANCE) {
-                return Err(ModelError::BadClearance);
+            for fit in [Fit::Press, Fit::Snug, Fit::Loose] {
+                let clearance = m.clearance(fit);
+                if !(clearance.is_finite() && clearance.abs() <= MOST_CLEARANCE) {
+                    return Err(ModelError::BadClearance);
+                }
             }
         }
 

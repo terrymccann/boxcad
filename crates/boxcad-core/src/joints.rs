@@ -11,7 +11,7 @@
 //! keeps the corner itself.
 
 use crate::id::{EntityId, PanelId};
-use crate::model::{Document, FEWEST_FINGERS, JointKind, ThicknessSide};
+use crate::model::{Document, FEWEST_FINGERS, Fit, JointKind, ThicknessSide};
 use crate::outline::{Outline, outline};
 use crate::rect::{Rect, Side, rect_of, side_of};
 use serde::Serialize;
@@ -75,6 +75,8 @@ pub struct JointView {
     /// The finger width and count the user asked for, where they asked.
     pub asked_width: Option<f64>,
     pub asked_count: Option<u32>,
+    /// How tightly it goes together.
+    pub fit: Fit,
     /// Why the joint could not be made as asked, if it could not.
     pub problem: Option<String>,
 }
@@ -125,7 +127,8 @@ struct Slab {
     name: String,
     rect: Rect,
     thickness: f64,
-    clearance: f64,
+    /// The room its material gives a press, a snug and a loose joint.
+    clearances: [f64; 3],
     lo: [f64; 3],
     hi: [f64; 3],
     /// The world axis its thickness runs along.
@@ -142,6 +145,11 @@ struct Slab {
 }
 
 impl Slab {
+    /// The extra room cut into this panel's slots and notches for a joint with this fit.
+    fn clearance(&self, fit: Fit) -> f64 {
+        self.clearances[fit as usize]
+    }
+
     /// A panel narrower than twice its thickness cannot hold a tab one
     /// thickness deep and have anything left, so it is not jointed.
     fn too_narrow(&self) -> bool {
@@ -185,7 +193,8 @@ pub fn build(document: &Document) -> Built {
             let chosen = document.joint_between(a.id, b.id);
             let (upper, lower) = if chosen.is_some_and(|c| c.a.panel == b.id) { (j, i) } else { (i, j) };
             let (above, below) = (slabs[upper].as_ref().expect("checked"), slabs[lower].as_ref().expect("checked"));
-            let slots = [half_slot(above, below, &crossing, true), half_slot(below, above, &crossing, false)];
+            let fit = chosen.map_or(Fit::Snug, |c| c.fit);
+            let slots = [half_slot(above, below, &crossing, true, fit), half_slot(below, above, &crossing, false, fit)];
             let mut view = JointView {
                 panels: [above.id, below.id],
                 names: [above.name.clone(), below.name.clone()],
@@ -199,6 +208,7 @@ pub fn build(document: &Document) -> Built {
                 finger_width: 0.0,
                 asked_width: None,
                 asked_count: None,
+                fit,
                 problem: None,
             };
             if clashes(above, &slots[..1]) || clashes(below, &slots[1..]) {
@@ -234,6 +244,7 @@ pub fn build(document: &Document) -> Built {
                 finger_width: 0.0,
                 asked_width: chosen.and_then(|j| j.finger_width),
                 asked_count: chosen.and_then(|j| j.finger_count),
+                fit: chosen.map_or(Fit::Snug, |j| j.fit),
                 problem: None,
             };
             if wanted == JointKind::Finger {
@@ -249,7 +260,7 @@ pub fn build(document: &Document) -> Built {
                 };
                 match count {
                     Ok(count) => {
-                        let (mut tabs, mut notches, mut slots) = cut(ending, carrying, &met, count);
+                        let (mut tabs, mut notches, mut slots) = cut(ending, carrying, &met, count, view.fit);
                         // A tab that would stand where a half-lap slot opens is left out,
                         // along with whatever was to receive it.
                         let in_a_slot: Vec<bool> = tabs.iter().map(|tab| ending.slotted_near(tab)).collect();
@@ -385,9 +396,9 @@ fn cross(p: &Slab, q: &Slab) -> Option<Crossing> {
 /// The slot a half-lap cuts into `panel` to let `other` through: from the
 /// panel's high edge down to the middle of the crossing, or from its low edge
 /// up to it. It is as wide as the other panel is thick, plus the clearance.
-fn half_slot(panel: &Slab, other: &Slab, crossing: &Crossing, from_above: bool) -> Feature {
+fn half_slot(panel: &Slab, other: &Slab, crossing: &Crossing, from_above: bool, fit: Fit) -> Feature {
     let middle = (crossing.from + crossing.to) / 2.0;
-    let ease = panel.clearance / 2.0;
+    let ease = panel.clearance(fit) / 2.0;
     let k = other.normal;
     let (from, to) = own_range(panel, k, other.lo[k] - ease, other.hi[k] + ease);
     let depth = if from_above { panel.hi[crossing.along] - middle } else { middle - panel.lo[crossing.along] };
@@ -459,9 +470,9 @@ fn own_range(slab: &Slab, axis: usize, from: f64, to: f64) -> (f64, f64) {
 /// carrying panel's edge; at a tee it is slots through its face. Tabs are
 /// counted along the joint from one end and the ending panel has every second
 /// one, so the carrying panel keeps both ends.
-fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32) -> (Vec<Feature>, Vec<Feature>, Vec<Rect>) {
+fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32, fit: Fit) -> (Vec<Feature>, Vec<Feature>, Vec<Rect>) {
     let width = (met.to - met.from) / f64::from(count);
-    let ease = carrying.clearance / 2.0;
+    let ease = carrying.clearance(fit) / 2.0;
     let mut tabs = Vec::new();
     let mut notches = Vec::new();
     let mut slots = Vec::new();
@@ -577,7 +588,7 @@ fn slab(document: &Document, id: PanelId) -> Option<Slab> {
         name: panel.name.clone(),
         rect,
         thickness: material.thickness,
-        clearance: material.joint_clearance,
+        clearances: [Fit::Press, Fit::Snug, Fit::Loose].map(|fit| material.clearance(fit)),
         lo,
         hi,
         normal: n.0,
@@ -780,6 +791,43 @@ mod tests {
         assert!(design.set_material_clearance(material, f64::NAN).is_err());
         design.set_material_clearance(material, -0.05).unwrap();
         assert!(area(&design, "Floor") > floor);
+    }
+
+    #[test]
+    fn each_joint_is_cut_with_the_room_its_own_fit_needs() {
+        let mut design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let (floor, front, left) = (ids[0], ids[1], ids[3]);
+        let area = |design: &History, panel: PanelId| signed_area(&build(design.document()).outline(panel).unwrap().as_ref().unwrap().outer);
+        let material = design.document().materials[0].id;
+        design.set_material_fits(material, -0.1, 0.0, 0.2).unwrap();
+        assert_eq!(design.next_undo(), Some("Change fit"));
+        let (plain_floor, plain_front) = (area(&design, floor), area(&design, front));
+
+        // The front wall's foot, made loose: its 11 notches in the floor each widen by 0.2.
+        design.set_joints_fit(&[[floor, front]], Fit::Loose).unwrap();
+        assert_eq!(design.next_undo(), Some("Change fit"));
+        assert!((plain_floor - area(&design, floor) - 11.0 * 0.2 * 3.0).abs() < 1e-9);
+        assert_eq!(area(&design, front), plain_front, "tabs stay as drawn");
+        let built = build(design.document());
+        let foot = built.joints.iter().find(|j| j.panels == [front, floor]).unwrap();
+        assert_eq!((foot.fit, foot.kind, foot.finger_count, foot.chosen), (Fit::Loose, Made::Finger, 23, true));
+        assert!(built.joints.iter().filter(|j| j.panels != [front, floor]).all(|j| j.fit == Fit::Snug));
+
+        // A press fit narrows them instead, and the fit survives a change of fingers.
+        design.set_joints_fit(&[[front, floor]], Fit::Press).unwrap();
+        assert!((area(&design, floor) - plain_floor - 11.0 * 0.1 * 3.0).abs() < 1e-9);
+        design.set_joint(front, floor, JointKind::Finger, None, Some(11)).unwrap();
+        assert_eq!(build(design.document()).joints.iter().find(|j| j.panels == [front, floor]).unwrap().fit, Fit::Press);
+
+        // Several at once are one step; a joint that is not there is refused.
+        let before = design.undo_labels().count();
+        design.set_joints_fit(&[[left, floor], [left, front], [front, floor]], Fit::Press).unwrap();
+        assert_eq!((design.undo_labels().count(), design.next_undo()), (before + 1, Some("Change fits")));
+        design.set_joints_fit(&[[left, floor]], Fit::Press).unwrap();
+        assert_eq!(design.undo_labels().count(), before + 1, "nothing changed, so nothing to undo");
+        assert!(design.set_joints_fit(&[[ids[1], ids[2]]], Fit::Loose).is_err());
+        assert_eq!(design.set_material_fits(material, 0.0, 0.0, 1.5).unwrap_err().to_string(), "Joint clearance must be between -1 and 1 mm");
     }
 
     #[test]
