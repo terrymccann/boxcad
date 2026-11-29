@@ -2,7 +2,8 @@
 //! forward, and a note of which state was last saved.
 
 use crate::edit::{Edit, EditError, Item, ItemId};
-use crate::model::Document;
+use crate::id::MaterialId;
+use crate::model::{Document, Material};
 use std::path::{Path, PathBuf};
 
 /// One entry in the undo or redo list.
@@ -31,6 +32,9 @@ pub struct History {
     stroke: Option<ItemId>,
     /// The project file this design was opened from or last saved to.
     file: Option<PathBuf>,
+    /// The material new panels are drawn in, if one has been picked. It is
+    /// how the design is being worked on, not part of it: it is not saved.
+    drawing_in: Option<MaterialId>,
 }
 
 impl History {
@@ -46,7 +50,19 @@ impl History {
             saved_state: Some(0),
             stroke: None,
             file: None,
+            drawing_in: None,
         }
+    }
+
+    /// The material new panels are drawn in: the one picked, or the first.
+    pub fn drawing_material(&self) -> Option<&Material> {
+        let picked = self.drawing_in.and_then(|id| self.document.material(id));
+        picked.or_else(|| self.document.materials.first())
+    }
+
+    /// Pick the material new panels are drawn in.
+    pub fn draw_in(&mut self, material: MaterialId) {
+        self.drawing_in = Some(material);
     }
 
     pub fn document(&self) -> &Document {

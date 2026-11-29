@@ -17,6 +17,7 @@ pub mod flat;
 pub mod history;
 pub mod id;
 pub mod joints;
+pub mod library;
 pub mod license;
 pub mod model;
 pub mod offset;

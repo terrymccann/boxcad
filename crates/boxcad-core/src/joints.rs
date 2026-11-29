@@ -1053,6 +1053,92 @@ mod tests {
         assert!(crate::flat::flat(design.document()).warnings.is_empty());
     }
 
+    /// A 120 × 90 × 50 box in 3 mm material with one divider each way, then
+    /// recut: the floor, the front and back walls, the side walls and the
+    /// dividers each in a material of their own thickness.
+    fn mixed(floor: f64, ends: f64, sides: f64, dividers: f64) -> History {
+        let shape = BoxShape { a: [0.0, 0.0], b: [120.0, 90.0], height: 50.0, floor: FloorFit::Under, raised: 0.0 };
+        let mut design = crate::sample::divided_box(shape, 3.0, 0.15, 1, 1).unwrap();
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let first = crate::library::LibraryEntry::of(&design.document().materials[0]);
+        for (thickness, panels) in [(floor, &ids[..1]), (ends, &ids[1..3]), (sides, &ids[3..5]), (dividers, &ids[5..])] {
+            let entry = crate::library::LibraryEntry { name: format!("Stock {thickness}"), thickness, ..first.clone() };
+            let material = design.add_material(&entry).unwrap();
+            design.set_panels_material(panels, material).unwrap();
+        }
+        design
+    }
+
+    #[test]
+    fn a_box_of_mixed_thicknesses_fills_its_space_exactly_once_everywhere() {
+        // Wherever a panel was drawn there is exactly one panel once jointed,
+        // and nowhere else is there any: every tab is as long as the panel it
+        // goes into is thick, and every notch and slot as the panel it takes.
+        for (floor, ends, sides, dividers) in [(6.0, 3.0, 3.0, 3.0), (3.0, 6.0, 3.0, 4.5), (2.8, 5.9, 4.4, 3.2), (6.0, 3.0, 4.5, 1.5)] {
+            let design = mixed(floor, ends, sides, dividers);
+            let doc = design.document();
+            let built = build(doc);
+            assert!(built.joints.iter().all(|j| j.problem.is_none()), "{:?}", built.joints.iter().filter_map(|j| j.problem.clone()).collect::<Vec<_>>());
+            let slabs: Vec<_> = doc.panels.iter().map(|p| space_of(doc, p.id).unwrap()).collect();
+            let drawn = |p: [f64; 3]| slabs.iter().filter(|(lo, hi)| (0..3).all(|k| p[k] > lo[k] && p[k] < hi[k])).count();
+            let top = slabs.iter().map(|(_, hi)| hi[2]).fold(0.0, f64::max);
+            let (step, mut wrong, mut filled) = (0.71, 0, 0);
+            let mut x: f64 = -11.89;
+            while x < 132.0 {
+                let mut y: f64 = -11.87;
+                while y < 102.0 {
+                    let mut z: f64 = -11.83;
+                    while z < top + 1.0 {
+                        let point = [x, y, z];
+                        let there = panels_at(&design, &built, point);
+                        filled += there;
+                        if there != usize::from(drawn(point) > 0) {
+                            wrong += 1;
+                        }
+                        z += step;
+                    }
+                    y += step;
+                }
+                x += step;
+            }
+            assert!(filled > 10_000, "the box was sampled");
+            assert_eq!(wrong, 0, "floor {floor}, ends {ends}, sides {sides}, dividers {dividers}");
+        }
+    }
+
+    #[test]
+    fn between_two_thicknesses_each_side_is_sized_by_the_other() {
+        // A 3 mm divider standing in a 6 mm floor between 4 mm walls.
+        let design = mixed(6.0, 4.0, 4.0, 3.0);
+        let doc = design.document();
+        let built = build(doc);
+        let outline_of = |name: &str| {
+            let panel = doc.panels.iter().find(|p| p.name == name).unwrap();
+            (rect_of(doc.sketch(panel.sketch).unwrap()).unwrap(), built.outline(panel.id).unwrap().as_ref().unwrap().clone())
+        };
+        // The divider's tabs reach 6 mm down through the floor and 4 mm out through each wall.
+        let (rect, divider) = outline_of("Divider");
+        let reach = |pick: fn(&[f64; 2]) -> f64| divider.outer.iter().map(pick).fold(f64::NAN, f64::max);
+        assert!((reach(|p| -p[1]) - (6.0 - rect.min[1])).abs() < 1e-9, "down through the floor");
+        assert!((reach(|p| p[0]) - (rect.max[0] + 4.0)).abs() < 1e-9, "out through a wall");
+        // The slots it stands in are 3 mm wide, in the floor and in the walls.
+        for carrier in ["Floor", "Left wall", "Right wall"] {
+            let (_, outline) = outline_of(carrier);
+            let narrow: Vec<f64> = outline
+                .holes
+                .iter()
+                .map(|hole| {
+                    let span = |k: usize| hole.iter().map(|p| p[k]).fold(f64::MIN, f64::max) - hole.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+                    span(0).min(span(1))
+                })
+                .collect();
+            assert!(narrow.iter().any(|w| (w - 3.0).abs() < 1e-9), "{carrier}: {narrow:?}");
+        }
+        // Fingers at a corner are counted from the thicker of the two panels.
+        let foot = built.joints.iter().find(|j| j.names == ["Front wall", "Floor"]).unwrap();
+        assert_eq!(foot.finger_count, fingers(foot.length, 6.0, None, None).unwrap());
+    }
+
     #[test]
     fn a_box_with_crossing_dividers_fills_its_space_exactly_once_everywhere() {
         for t in [3.0, 6.0] {

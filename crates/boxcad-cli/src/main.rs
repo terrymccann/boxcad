@@ -120,6 +120,12 @@ enum Command {
         /// How many more dividers run front to back, crossing those
         #[arg(long, default_value_t = 0)]
         crossing: u32,
+        /// Cut the floor from a second material this thick, in mm
+        #[arg(long)]
+        floor_thickness: Option<f64>,
+        /// Cut the dividers from another material this thick, in mm
+        #[arg(long)]
+        divider_thickness: Option<f64>,
     },
     /// Turn a saved project into files a laser can cut, one per sheet.
     Export {
@@ -159,14 +165,14 @@ fn main() -> ExitCode {
         Command::Sample { path, width, length, thickness, kerf, sits } => {
             sample(&path, width, length, thickness, kerf, sits)
         }
-        Command::Box { path, width, length, height, thickness, kerf, floor, raised, dividers, crossing } => {
+        Command::Box { path, width, length, height, thickness, kerf, floor, raised, dividers, crossing, floor_thickness, divider_thickness } => {
             use boxcad_core::boxes::{BoxShape, FloorFit};
             let floor = match floor {
                 Floor::Under => FloorFit::Under,
                 Floor::Inside => FloorFit::Inside,
             };
             let shape = BoxShape { a: [0.0, 0.0], b: [width, length], height, floor, raised };
-            sample_box(&path, shape, thickness, kerf, dividers, crossing)
+            sample_box(&path, shape, thickness, kerf, dividers, crossing, [floor_thickness, divider_thickness])
         }
         Command::Info { path } => info(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
@@ -204,8 +210,10 @@ fn sample_box(
     kerf: f64,
     dividers: u32,
     crossing: u32,
+    [floor_thickness, divider_thickness]: [Option<f64>; 2],
 ) -> Outcome {
-    let history = boxcad_core::sample::divided_box(shape, thickness, kerf, dividers, crossing)?;
+    let mut history = boxcad_core::sample::divided_box(shape, thickness, kerf, dividers, crossing)?;
+    boxcad_core::sample::recut(&mut history, floor_thickness, divider_thickness)?;
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
     Ok(())

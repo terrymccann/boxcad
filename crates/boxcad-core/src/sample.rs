@@ -91,3 +91,21 @@ pub fn divided_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64, div
     }
     Ok(history)
 }
+
+/// Cut the floor of a sample box, or its dividers, from a material of
+/// another thickness, the way changing a panel's material in the app does.
+/// The new material is otherwise a copy of the box's own.
+pub fn recut(history: &mut History, floor: Option<f64>, dividers: Option<f64>) -> Result<(), String> {
+    let ids: Vec<crate::PanelId> = history.document().panels.iter().map(|p| p.id).collect();
+    let like = crate::library::LibraryEntry::of(&history.document().materials[0]);
+    for (thickness, name, panels) in [(floor, "Floor stock", &ids[..1]), (dividers, "Divider stock", &ids[5.min(ids.len())..])] {
+        let Some(thickness) = thickness else { continue };
+        if panels.is_empty() {
+            continue;
+        }
+        let entry = crate::library::LibraryEntry { name: name.into(), thickness, ..like.clone() };
+        let material = history.add_material(&entry).map_err(|e| e.to_string())?;
+        history.set_panels_material(panels, material).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

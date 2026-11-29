@@ -131,6 +131,55 @@ The divider slotted from below gives up any floor tab that would stand in or
 right beside its slot, and the floor loses the matching slot. The joint card
 still shows the number of tabs it would have had.
 
+## Several materials in one design
+
+A design starts with one material and can have as many as the build needs:
+3 mm birch walls on a 6 mm MDF floor, say.
+
+Open the material card from the Material button in the bar at the bottom.
+
+- The Material list at the top picks which material the card shows. New
+  panels, boxes, walls and dividers are drawn in the one shown, and the bar at
+  the bottom names it.
+- Add material adds a copy of the one shown, ready to rename and re-measure.
+- Delete takes the material shown out of the design. It is refused while any
+  panel is cut from it, and a design always keeps at least one.
+- Two materials cannot share a name, because each material's parts are laid
+  out on its own sheets and the sheets are told apart by name.
+
+To cut a panel from another material, select it and choose from the Material
+list in its card. With several panels selected the card shows what they share,
+and the list sets them all as one undo step.
+
+A panel thickens from the face it was drawn on. A box's walls are drawn on its
+outside faces, so a thicker wall grows inward and the box's outside width and
+length hold; the walls that fit between it get shorter to suit. A floor grows
+upward from the ground, and the walls standing on it rise with it, so a
+thicker floor makes the box that much taller.
+
+Where two thicknesses meet, each side is sized by the other: a tab is as long
+as the panel it goes into is thick, and a notch or slot is as wide as the
+panel it takes. Fingers are counted from the thicker of the two.
+
+Flat parts shows a sheet, or several, for each material, and export writes
+them as separate files.
+
+## The materials library
+
+The library is a list of materials kept on this computer, for any design to
+use. It is at the bottom of the material card, under Library.
+
+- Save to library keeps a copy of the material shown. If the library already
+  has one of that name, it is updated.
+- Add copies a library material into the design. If the design already has a
+  material of that name, the copy gets a number.
+- The cross removes a material from the library, after asking. There is no
+  undo for the library.
+
+A design keeps its own copy of every material it uses. Re-measuring a material
+in the library never changes an old project, and re-measuring it in a project
+does not change the library until it is saved there again.
+
 ## Selecting several panels and the parts list
 
 Tap a panel to select it. Hold Shift and tap another to add it to the

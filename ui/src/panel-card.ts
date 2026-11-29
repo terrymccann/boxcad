@@ -1,8 +1,10 @@
-// The panel card: the selected panel's exact width and length, and a way to
-// delete it. It is open only while a panel is selected.
+// The panel card: the selected panel's exact width and length, the material
+// it is cut from, and a way to delete it. With several panels selected it
+// shows what they share: their material, and a way to delete them all. It is
+// open only while something is selected.
 
-import type { PanelView, Snapshot, Units } from "./api";
-import { CardFrame, numberField, onCommit, staticField } from "./fields";
+import type { Material, PanelView, Snapshot, Units } from "./api";
+import { CardFrame, numberField, onCommit, selectField, setChoices, staticField } from "./fields";
 import { dividerEnd } from "./tools";
 import { formatLength, parseLength } from "./units";
 
@@ -11,7 +13,10 @@ export interface PanelActions {
   setSize(id: number, width: number, length: number): Promise<void>;
   /** Put a divider's nearer face a distance from the start of its space, and choose what it keeps. */
   setDividerPlace(id: number, distance: number, keepShare: boolean): Promise<void>;
-  delete(id: number): Promise<void>;
+  /** Cut these panels from another of the design's materials. */
+  setMaterial(ids: number[], material: number): Promise<void>;
+  /** Delete these panels as one step. */
+  delete(ids: number[]): Promise<void>;
   /** The card was closed, so nothing should stay selected. */
   closed(): void;
 }
@@ -24,21 +29,30 @@ export class PanelCard {
   private keeps = document.createElement("div");
   private keepButtons = new Map<boolean, HTMLButtonElement>();
   private keepsCaption = document.createElement("p");
-  private material = staticField("Material");
+  private material = selectField("Material");
   private thickness = staticField("Thickness");
+  private remove = document.createElement("button");
+  /** The one selected panel, if exactly one is. */
   private panel: PanelView | null = null;
+  /** Every selected panel. */
+  private panels: PanelView[] = [];
+  private materials: Material[] = [];
   private units: Units = "mm";
 
   constructor(host: HTMLElement, private actions: PanelActions) {
     this.frame = new CardFrame(host, "Panel settings", actions.closed);
 
-    const remove = document.createElement("button");
+    const remove = this.remove;
     remove.type = "button";
     remove.className = "card-button danger";
-    remove.textContent = "Delete panel";
     remove.addEventListener("click", () => {
-      const panel = this.panel;
-      if (panel) void this.frame.run(() => this.actions.delete(panel.id));
+      const ids = this.panels.map((p) => p.id);
+      if (ids.length) void this.frame.run(() => this.actions.delete(ids));
+    });
+    this.material.select.addEventListener("change", () => {
+      const ids = this.panels.map((p) => p.id);
+      const material = Number(this.material.select.value);
+      if (ids.length) void this.frame.run(() => this.actions.setMaterial(ids, material));
     });
 
     for (const field of [this.width, this.length]) {
@@ -70,19 +84,35 @@ export class PanelCard {
     );
   }
 
-  /** Show the selected panel, or close if there is none. */
-  update(snapshot: Snapshot, selected: number | null, { focus = false } = {}) {
-    this.panel = snapshot.scene.panels.find((p) => p.id === selected) ?? null;
+  /** Show the selected panels, or close if there are none. */
+  update(snapshot: Snapshot, selection: number[], { focus = false } = {}) {
+    this.panels = snapshot.scene.panels.filter((p) => selection.includes(p.id));
+    this.panel = this.panels.length === 1 ? this.panels[0] : null;
+    this.materials = snapshot.materials;
     this.units = snapshot.display_units;
-    this.frame.setOpen(this.panel !== null);
+    this.frame.setOpen(this.panels.length > 0);
     this.fill();
     if (focus && this.panel?.rectangular) this.width.input.focus();
   }
 
   /** Show the panel's current values, dropping anything half-typed. */
   private fill() {
+    if (!this.panels.length) return;
+    // What the selected panels share: one material, or none in common.
+    const shared = this.panels.every((p) => p.material_id === this.panels[0].material_id) ? this.panels[0] : null;
+    const choices = this.materials.map((m) => ({ value: String(m.id), label: `${m.name}, ${formatLength(m.thickness, this.units)}` }));
+    setChoices(this.material.select, choices, shared && String(shared.material_id), "Mixed");
+    this.thickness.row.hidden = !shared;
+    if (shared) this.thickness.value.textContent = formatLength(shared.thickness, this.units);
+    const several = this.panels.length > 1;
+    this.remove.textContent = several ? `Delete ${this.panels.length} panels` : "Delete panel";
+    this.frame.fail(null);
     const panel = this.panel;
-    if (!panel) return;
+    if (!panel) {
+      this.frame.title.textContent = `${this.panels.length} panels`;
+      for (const part of [this.width.row, this.length.row, this.place.row, this.keeps, this.keepsCaption]) part.hidden = true;
+      return;
+    }
     this.frame.title.textContent = panel.name;
     this.width.row.hidden = this.length.row.hidden = !panel.rectangular;
     // A divider's width is set by the walls it runs between.
@@ -102,9 +132,6 @@ export class PanelCard {
     this.width.input.value = formatLength(panel.size[0], this.units, false);
     this.length.input.value = formatLength(panel.size[1], this.units, false);
     this.width.unit.textContent = this.length.unit.textContent = this.units;
-    this.material.value.textContent = panel.material;
-    this.thickness.value.textContent = formatLength(panel.thickness, this.units);
-    this.frame.fail(null);
   }
 
   private commitPlace() {
