@@ -727,6 +727,8 @@ export function dividerEnd(across: number): string {
  */
 export class DividerTool implements ViewTool {
   cursor = "crosshair";
+  /** Whether a new divider reaches all the way to the far wall, crossing any dividers between. */
+  far = false;
   private stream: Stream;
   private drag: { plane: Plane; at: Vec3; divider: number | null } | null = null;
 
@@ -743,7 +745,7 @@ export class DividerTool implements ViewTool {
     const drag = { plane: { origin: [0, 0, hit.point[2]], x_axis: [1, 0, 0], y_axis: [0, 1, 0] } as Plane, at: hit.point, divider: null as number | null };
     this.drag = drag;
     this.stream.send(async () => {
-      const made = await api.addDivider(hit.panel, hit.point);
+      const made = await api.addDivider(hit.panel, hit.point, this.far);
       drag.divider = made.scene.panels[made.scene.panels.length - 1].id;
       this.host.show(made);
       this.tell(made, drag.divider, e);

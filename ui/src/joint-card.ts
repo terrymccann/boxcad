@@ -26,6 +26,8 @@ export class JointCard {
   private count = numberField("Fingers");
   private note = document.createElement("div");
   private spread = document.createElement("div");
+  private kindRow = document.createElement("div");
+  private lap = document.createElement("div");
   private joint: JointView | null = null;
   private all: JointView[] = [];
   private units: Units = "mm";
@@ -34,7 +36,7 @@ export class JointCard {
     this.frame = new CardFrame(host, "Joint settings", actions.closed);
     this.frame.title.textContent = "Joint";
 
-    const kindRow = document.createElement("div");
+    const kindRow = this.kindRow;
     kindRow.className = "segmented tall";
     kindRow.setAttribute("role", "group");
     kindRow.setAttribute("aria-label", "Kind of joint");
@@ -51,7 +53,7 @@ export class JointCard {
     onCommit(this.width.input, () => this.commitWidth(), () => this.fill());
     onCommit(this.count.input, () => this.commitCount(), () => this.fill());
     this.note.className = "note problem";
-    this.frame.body.append(this.between.row, this.length.row, kindRow, this.width.row, this.count.row, this.note, this.spread);
+    this.frame.body.append(this.between.row, this.length.row, kindRow, this.width.row, this.count.row, this.lap, this.note, this.spread);
   }
 
   /** Show a joint, or close if there is none. `all` is every joint in the design. */
@@ -68,6 +70,26 @@ export class JointCard {
     if (!joint) return;
     this.between.value.textContent = `${joint.names[0]}, ${joint.names[1]}`;
     this.length.value.textContent = formatLength(joint.length, this.units);
+    // Panels that cross can only be half-lapped: the one choice is which is slotted from above.
+    const crossing = joint.meeting === "cross";
+    this.kindRow.hidden = crossing;
+    this.lap.hidden = !crossing;
+    if (crossing) {
+      const say = document.createElement("p");
+      say.className = "card-caption";
+      say.textContent = `Half-lap. ${joint.names[0]} is slotted from above and ${joint.names[1]} from below, so ${joint.names[1]} drops onto ${joint.names[0]}.`;
+      const swap = document.createElement("button");
+      swap.type = "button";
+      swap.className = "card-button";
+      swap.textContent = "Swap them";
+      swap.addEventListener("click", () => void this.frame.run(() => this.actions.set(joint.panels[1], joint.panels[0], "finger", null, null)));
+      this.lap.replaceChildren(say, swap);
+      this.width.row.hidden = this.count.row.hidden = this.spread.hidden = true;
+      this.note.textContent = joint.problem ?? "";
+      this.note.hidden = !joint.problem;
+      this.frame.fail(null);
+      return;
+    }
     // Asked to be jointed, a corner gets fingers and a tee gets tabs through slots.
     const tee = joint.meeting === "tee";
     this.kinds.get("finger")!.textContent = tee ? "Tab and slot" : "Finger";

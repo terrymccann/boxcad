@@ -3,6 +3,7 @@ import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { askAboutChanges, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
 import { BoxToolCard } from "./box-tool-card";
+import { DividerToolCard } from "./divider-tool-card";
 import { FlatCard } from "./flat-card";
 import { JointCard } from "./joint-card";
 import { LicenseCard, standingInBrief } from "./license-card";
@@ -156,6 +157,8 @@ wallsTool.onChange = (height) => {
   if (viewport.usingTool(wallsTool)) hint.textContent = wallsHint();
 };
 
+const dividerTool = new DividerTool(toolHost);
+
 const moveTool = new MoveTool(toolHost, false);
 const copyTool = new MoveTool(toolHost, true);
 for (const tool of [moveTool, copyTool]) {
@@ -176,7 +179,7 @@ const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
   box: { tool: boxTool, hint: boxHint },
   floor: { tool: new PanelTool(toolHost, true), hint: () => "Drag on the ground to draw a floor" },
   walls: { tool: wallsTool, hint: wallsHint },
-  divider: { tool: new DividerTool(toolHost), hint: () => "Press a wall and drag along it to place a divider" },
+  divider: { tool: dividerTool, hint: () => "Press a wall and drag along it to place a divider" },
   panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
   "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
 };
@@ -194,7 +197,8 @@ function useTool(id: string | null) {
   const drawingBox = entry?.tool === boxTool;
   const moving = entry?.tool === moveTool || entry?.tool === copyTool;
   const raising = entry?.tool === wallsTool;
-  if (drawingPanel || drawingBox || moving || raising) {
+  const dividing = entry?.tool === dividerTool;
+  if (drawingPanel || drawingBox || moving || raising || dividing) {
     select(null);
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
@@ -209,6 +213,7 @@ function useTool(id: string | null) {
   boxToolCard.setOpen(drawingBox);
   wallsToolCard.update(wallsTool.height, current?.display_units ?? "mm");
   wallsToolCard.setOpen(raising);
+  dividerToolCard.setOpen(dividing, dividerTool.far);
   moveCard.update(null, current?.display_units ?? "mm");
   moveCard.setOpen(moving, entry?.tool === copyTool);
 }
@@ -284,6 +289,7 @@ function openLicense() {
   boxToolCard.setOpen(false);
   moveCard.setOpen(false);
   wallsToolCard.setOpen(false);
+  dividerToolCard.setOpen(false);
   pickJoint(null);
   licenseCard.setOpen(true);
 }
@@ -323,6 +329,7 @@ const pills = new Pills(workspace, {
       boxToolCard.setOpen(false);
       moveCard.setOpen(false);
       wallsToolCard.setOpen(false);
+      dividerToolCard.setOpen(false);
       pickJoint(null);
     }
     materialCard.setOpen(open);
@@ -390,6 +397,14 @@ const wallsToolCard = new WallsToolCard(workspace, {
     if (viewport.usingTool(wallsTool)) useTool(null);
   },
 });
+const dividerToolCard = new DividerToolCard(
+  workspace,
+  (far) => (dividerTool.far = far),
+  // Closing the card by hand puts the tool away with it.
+  () => {
+    if (viewport.usingTool(dividerTool)) useTool(null);
+  },
+);
 const moveCard = new MoveCard(workspace, {
   setBy: (by) => (viewport.usingTool(copyTool) ? copyTool : moveTool).setBy(by),
   // Closing the card by hand finishes the move and puts the tool away.

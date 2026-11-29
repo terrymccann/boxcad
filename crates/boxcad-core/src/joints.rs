@@ -32,6 +32,8 @@ pub enum Meeting {
     Corner,
     /// One ends against the face of the other, away from its edges.
     Tee,
+    /// Each carries on through the other.
+    Cross,
 }
 
 /// How a joint is made.
@@ -42,6 +44,8 @@ pub enum Made {
     Finger,
     /// Tabs on the panel that ends go through slots in the other.
     TabSlot,
+    /// Each panel is slotted half way, one from each side, and they slide together.
+    HalfLap,
     /// Nothing is cut: the panels meet flat, to be glued.
     Butt,
 }
@@ -49,7 +53,8 @@ pub enum Made {
 /// A place where two panels meet, and how they are joined there.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JointView {
-    /// The panel whose edge ends against the other, then the other.
+    /// The panel whose edge ends against the other, then the other. Where they
+    /// cross, the panel slotted from above, then the one slotted from below.
     pub panels: [PanelId; 2],
     pub names: [String; 2],
     /// The edge of each panel's outline that lies along the joint.
@@ -144,6 +149,15 @@ impl Slab {
     }
 }
 
+impl Slab {
+    /// Whether a tab would stand in, or within a thickness of, a slot already
+    /// cut into the same side.
+    fn slotted_near(&self, tab: &Feature) -> bool {
+        let margin = self.thickness;
+        self.features.iter().any(|f| f.side == tab.side && f.out < 0.0 && f.from - margin < tab.to && tab.from < f.to + margin)
+    }
+}
+
 /// A tab standing out from one side of a panel, or a notch cut into it.
 #[derive(Debug, Clone, Copy)]
 struct Feature {
@@ -160,6 +174,43 @@ pub fn build(document: &Document) -> Built {
     let mut slabs: Vec<Option<Slab>> = document.panels.iter().map(|p| slab(document, p.id)).collect();
     let mut joints = Vec::new();
     let mut too_narrow: Vec<String> = Vec::new();
+
+    // Panels that cross are slotted first, so that tabs can keep clear of the slots.
+    for i in 0..slabs.len() {
+        for j in i + 1..slabs.len() {
+            let (Some(a), Some(b)) = (&slabs[i], &slabs[j]) else { continue };
+            let Some(crossing) = cross(a, b) else { continue };
+            // The user's choice names the panel slotted from above first;
+            // otherwise the earlier panel is, and the later one drops onto it.
+            let chosen = document.joint_between(a.id, b.id);
+            let (upper, lower) = if chosen.is_some_and(|c| c.a.panel == b.id) { (j, i) } else { (i, j) };
+            let (above, below) = (slabs[upper].as_ref().expect("checked"), slabs[lower].as_ref().expect("checked"));
+            let slots = [half_slot(above, below, &crossing, true), half_slot(below, above, &crossing, false)];
+            let mut view = JointView {
+                panels: [above.id, below.id],
+                names: [above.name.clone(), below.name.clone()],
+                edges: [edge_on(above, slots[0].side), edge_on(below, slots[1].side)],
+                meeting: Meeting::Cross,
+                kind: Made::Butt,
+                chosen: chosen.is_some(),
+                line: crossing.line,
+                length: crossing.to - crossing.from,
+                finger_count: 0,
+                finger_width: 0.0,
+                asked_width: None,
+                asked_count: None,
+                problem: None,
+            };
+            if clashes(above, &slots[..1]) || clashes(below, &slots[1..]) {
+                view.problem = Some("Another joint already uses part of that edge".into());
+            } else {
+                view.kind = Made::HalfLap;
+                slabs[upper].as_mut().expect("checked").features.push(slots[0]);
+                slabs[lower].as_mut().expect("checked").features.push(slots[1]);
+            }
+            joints.push(view);
+        }
+    }
 
     for i in 0..slabs.len() {
         for j in i + 1..slabs.len() {
@@ -198,8 +249,19 @@ pub fn build(document: &Document) -> Built {
                 };
                 match count {
                     Ok(count) => {
-                        let (tabs, notches, slots) = cut(ending, carrying, &met, count);
-                        if clashes(ending, &tabs) || clashes(carrying, &notches) {
+                        let (mut tabs, mut notches, mut slots) = cut(ending, carrying, &met, count);
+                        // A tab that would stand where a half-lap slot opens is left out,
+                        // along with whatever was to receive it.
+                        let in_a_slot: Vec<bool> = tabs.iter().map(|tab| ending.slotted_near(tab)).collect();
+                        let mut keep = in_a_slot.iter().map(|gone| !gone);
+                        tabs.retain(|_| keep.next().unwrap_or(true));
+                        let mut keep = in_a_slot.iter().map(|gone| !gone);
+                        notches.retain(|_| keep.next().unwrap_or(true));
+                        let mut keep = in_a_slot.iter().map(|gone| !gone);
+                        slots.retain(|_| keep.next().unwrap_or(true));
+                        if tabs.is_empty() {
+                            view.problem = Some("Half-lap slots leave no room for tabs along this edge".into());
+                        } else if clashes(ending, &tabs) || clashes(carrying, &notches) {
                             view.problem = Some("Another joint already uses part of this edge".into());
                         } else if slots.iter().any(|slot| too_near_an_edge(carrying, slot)) {
                             view.problem = Some(format!("It is too close to the edge of {} to cut slots", carrying.name));
@@ -284,6 +346,52 @@ struct Met {
     /// At a corner, the side of the carrying panel the ending panel is flush with.
     carrying_side: Option<Side>,
     line: [[f64; 3]; 2],
+}
+
+/// Where two panels cross: each carries on through the other.
+struct Crossing {
+    /// The world axis the crossing runs along, and where it starts and ends on it.
+    along: usize,
+    from: f64,
+    to: f64,
+    line: [[f64; 3]; 2],
+}
+
+/// Whether two panels pass right through each other, and where.
+fn cross(p: &Slab, q: &Slab) -> Option<Crossing> {
+    if p.normal == q.normal {
+        return None;
+    }
+    let (kp, kq) = (p.normal, q.normal);
+    let along = 3 - kp - kq;
+    // Each one's thickness lies inside the other, clear of its ends.
+    let inside = |k: usize, thin: &Slab, wide: &Slab| thin.lo[k] > wide.lo[k] + TOLERANCE && thin.hi[k] < wide.hi[k] - TOLERANCE;
+    if !inside(kp, p, q) || !inside(kq, q, p) {
+        return None;
+    }
+    let (from, to) = (p.lo[along].max(q.lo[along]), p.hi[along].min(q.hi[along]));
+    if to - from <= TOLERANCE {
+        return None;
+    }
+    let mut start = [0.0; 3];
+    start[kp] = (p.lo[kp] + p.hi[kp]) / 2.0;
+    start[kq] = (q.lo[kq] + q.hi[kq]) / 2.0;
+    let mut end = start;
+    start[along] = from;
+    end[along] = to;
+    Some(Crossing { along, from, to, line: [start, end] })
+}
+
+/// The slot a half-lap cuts into `panel` to let `other` through: from the
+/// panel's high edge down to the middle of the crossing, or from its low edge
+/// up to it. It is as wide as the other panel is thick, plus the clearance.
+fn half_slot(panel: &Slab, other: &Slab, crossing: &Crossing, from_above: bool) -> Feature {
+    let middle = (crossing.from + crossing.to) / 2.0;
+    let ease = panel.clearance / 2.0;
+    let k = other.normal;
+    let (from, to) = own_range(panel, k, other.lo[k] - ease, other.hi[k] + ease);
+    let depth = if from_above { panel.hi[crossing.along] - middle } else { middle - panel.lo[crossing.along] };
+    Feature { side: side_facing(panel, crossing.along, from_above), from, to, out: -depth }
 }
 
 /// Whether `p`'s edge ends against `q`'s face, and where.
@@ -897,6 +1005,127 @@ mod tests {
         assert_eq!((built.joints[0].kind, built.joints[0].problem.clone()), (Made::Butt, None));
         assert_eq!(built.outline(wall).unwrap().as_ref().unwrap().outer.len(), 4);
         assert!(crate::flat::flat(design.document()).warnings.is_empty());
+    }
+
+    /// A 200 × 120 × 80 box with two dividers crossing in it: one across, one front to back.
+    fn crossed(t: f64) -> (History, PanelId, PanelId) {
+        let mut design = boxed(200.0, 120.0, 80.0, t, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let across = design.add_divider_reaching(ids[3], [t, 50.0, 30.0], true).unwrap();
+        design.set_panel_size(across, 1.0, 54.0).unwrap();
+        design.end_stroke();
+        let along = design.add_divider_reaching(ids[1], [70.0, t, 30.0], true).unwrap();
+        design.set_panel_size(along, 1.0, 54.0).unwrap();
+        design.end_stroke();
+        (design, across, along)
+    }
+
+    #[test]
+    fn dividers_that_cross_are_each_slotted_half_way() {
+        let (design, across, along) = crossed(3.0);
+        let built = build(design.document());
+        let lap = built.joints.iter().find(|j| j.meeting == Meeting::Cross).unwrap();
+        // The earlier divider is slotted from above; the later one drops onto it.
+        assert_eq!((lap.panels, lap.kind, lap.length), ([across, along], Made::HalfLap, 54.0));
+        assert_eq!(lap.line, [[70.0, 50.0, 3.0], [70.0, 50.0, 57.0]]);
+        assert!(lap.problem.is_none() && !lap.chosen);
+        // Each is jointed to the floor and its two walls as well: 8 corners, 6 tees, 1 crossing.
+        assert_eq!(built.joints.len(), 15);
+        assert!(built.joints.iter().all(|j| j.problem.is_none()));
+
+        let outer = |id: PanelId| built.outline(id).unwrap().as_ref().unwrap().outer.clone();
+        let slot = |points: &[[f64; 2]], from_above: bool| {
+            // The slot's two inner corners: at mid height, 27 mm above the divider's foot at 3.
+            let inner: Vec<[f64; 2]> = points.iter().copied().filter(|p| (p[1] - 30.0).abs() < 1e-9).collect();
+            assert_eq!(inner.len(), 2, "one slot reaching mid height");
+            let open_at = if from_above { 57.0 } else { 3.0 };
+            assert!(points.iter().any(|p| p[0] == inner[0][0] && p[1] == open_at));
+            (inner[0][0].min(inner[1][0]), inner[0][0].max(inner[1][0]))
+        };
+        // The slot in each is as wide as the other is thick, where the other passes.
+        assert_eq!(slot(&outer(across), true), (68.5, 71.5));
+        assert_eq!(slot(&outer(along), false), (48.5, 51.5));
+        // The one slotted from below has no tab into the floor where its slot opens, and the floor no slot for one.
+        let foot = built.joints.iter().find(|j| j.panels[0] == along && j.names[1] == "Floor").unwrap();
+        assert_eq!(foot.kind, Made::TabSlot);
+        let tabs_down = outer(along).iter().filter(|p| p[1] == 0.0).count() / 2;
+        assert_eq!(tabs_down, 5, "six tabs along 114 mm, less the one where the slot is");
+        assert!(crate::flat::flat(design.document()).warnings.is_empty());
+    }
+
+    #[test]
+    fn a_box_with_crossing_dividers_fills_its_space_exactly_once_everywhere() {
+        for t in [3.0, 6.0] {
+            let (design, _, _) = crossed(t);
+            let doc = design.document();
+            let built = build(doc);
+            let slabs: Vec<_> = doc.panels.iter().map(|p| space_of(doc, p.id).unwrap()).collect();
+            let drawn = |p: [f64; 3]| slabs.iter().filter(|(lo, hi)| (0..3).all(|k| p[k] > lo[k] && p[k] < hi[k])).count();
+            let (step, mut wrong, mut both) = (0.83, 0, 0);
+            let mut x: f64 = 0.11;
+            while x < 200.0 {
+                let mut y: f64 = 0.13;
+                while y < 120.0 {
+                    // Fine near either divider and near the walls; coarse in the open compartments.
+                    let near = (x - 70.0).abs() < 8.0 || (y - 50.0).abs() < 8.0 || !(8.0..=112.0).contains(&y) || !(8.0..=192.0).contains(&x);
+                    let mut z = 0.17;
+                    while z < 80.0 {
+                        let point = [x, y, z];
+                        // Where the dividers cross, both were drawn; jointed, exactly one is there.
+                        both += usize::from(drawn(point) == 2);
+                        if panels_at(&design, &built, point) != usize::from(drawn(point) > 0) {
+                            wrong += 1;
+                        }
+                        z += if near { step } else { 9.0 * step };
+                    }
+                    y += step;
+                }
+                x += step;
+            }
+            assert!(both > 100, "the crossing was sampled");
+            assert_eq!(wrong, 0, "{t} mm");
+        }
+    }
+
+    #[test]
+    fn which_divider_is_slotted_from_above_can_be_swapped() {
+        let (mut design, across, along) = crossed(3.0);
+        let before = build(design.document());
+        design.set_joint(along, across, JointKind::Finger, None, None).unwrap();
+        let built = build(design.document());
+        let lap = built.joints.iter().find(|j| j.meeting == Meeting::Cross).unwrap();
+        assert_eq!((lap.panels, lap.kind, lap.chosen), ([along, across], Made::HalfLap, true));
+        // Now the first divider is slotted from below, so it is the one that gives up a floor tab.
+        let tabs_down = |built: &Built, id: PanelId| built.outline(id).unwrap().as_ref().unwrap().outer.iter().filter(|p| p[1] == 0.0).count() / 2;
+        assert_eq!((tabs_down(&before, across), tabs_down(&before, along)), (10, 5));
+        assert_eq!((tabs_down(&built, across), tabs_down(&built, along)), (9, 6));
+        // Asking again in the other order swaps back; undo undoes each.
+        design.set_joint(across, along, JointKind::Finger, None, None).unwrap();
+        assert_eq!(build(design.document()).joints.iter().find(|j| j.meeting == Meeting::Cross).unwrap().panels, [across, along]);
+        design.undo();
+        design.undo();
+        assert_eq!(build(design.document()), before);
+    }
+
+    #[test]
+    fn a_divider_that_stops_at_another_is_tabbed_into_it_and_one_that_crosses_is_lapped() {
+        let mut design = boxed(200.0, 120.0, 80.0, 3.0, FloorFit::Under);
+        let ids: Vec<PanelId> = design.document().panels.iter().map(|p| p.id).collect();
+        let across = design.add_divider(ids[3], [3.0, 50.0, 30.0]).unwrap();
+        design.end_stroke();
+        // Reaching only as far as the next panel, it stops at the first divider.
+        let short = design.add_divider(ids[1], [70.0, 3.0, 30.0]).unwrap();
+        design.end_stroke();
+        let built = build(design.document());
+        assert!(built.joints.iter().all(|j| j.meeting != Meeting::Cross));
+        let stop = built.joints.iter().find(|j| j.panels == [short, across]).unwrap();
+        assert_eq!((stop.meeting, stop.kind), (Meeting::Tee, Made::TabSlot));
+        // Reaching all the way, it crosses.
+        design.delete_panel(short).unwrap();
+        let long = design.add_divider_reaching(ids[1], [70.0, 3.0, 30.0], true).unwrap();
+        let built = build(design.document());
+        assert_eq!(built.joints.iter().find(|j| j.meeting == Meeting::Cross).unwrap().panels, [across, long]);
+        assert_eq!(crate::scene::scene(design.document()).panels.iter().find(|p| p.id == long).unwrap().size, [114.0, 77.0]);
     }
 
     #[test]

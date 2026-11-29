@@ -158,7 +158,13 @@ pub enum Request {
     /// Stand a divider against an upright panel, reaching across to the panel
     /// that faces it. `point` is where on the first panel it was pressed: the
     /// divider starts there, on that side. This begins a drag.
-    AddDivider { from: PanelId, point: [f64; 3] },
+    /// With `far` it reaches to the farthest panel facing the first, crossing any between.
+    AddDivider {
+        from: PanelId,
+        point: [f64; 3],
+        #[serde(default)]
+        far: bool,
+    },
     /// Slide a divider along the panels it runs between, so that its middle is
     /// at `at` on the world axis it faces along. With `snap`, a reach in
     /// millimeters, it settles on the middle or an even share if one is within reach.
@@ -355,7 +361,7 @@ impl History {
             Request::AddFloor { a, b } => self.add_floor(a, b).map(|_| ()),
             Request::AddWalls { floor, edges, height } => self.add_walls(floor, &edges, height).map(|_| ()),
             Request::SetWallsHeight { panels, height, in_drag } => self.set_walls_height(&panels, height, in_drag),
-            Request::AddDivider { from, point } => self.add_divider(from, point).map(|_| ()),
+            Request::AddDivider { from, point, far } => self.add_divider_reaching(from, point, far).map(|_| ()),
             Request::SetDividerAt { id, at, snap, in_drag } => self.set_divider_at(id, at, snap, in_drag).map(|found| snaps = found),
             Request::SetDividerPlace { id, distance, keep_share } => self.set_divider_place(id, distance, keep_share),
             Request::SetPanelRect { id, a, b, in_drag } => self.set_panel_rect(id, a, b, in_drag),
@@ -654,6 +660,13 @@ impl History {
     /// there is something facing it on that side. It is as high as the lower
     /// of the two panels, and holds on to both. This begins a drag.
     pub fn add_divider(&mut self, from: PanelId, point: [f64; 3]) -> Result<PanelId, SessionError> {
+        self.add_divider_reaching(from, point, false)
+    }
+
+    /// Stand a divider as [`History::add_divider`] does. With `far` it reaches
+    /// to the farthest panel facing the pressed one instead of the nearest, and
+    /// crosses whatever stands between, to be joined to each with a half-lap.
+    pub fn add_divider_reaching(&mut self, from: PanelId, point: [f64; 3], far: bool) -> Result<PanelId, SessionError> {
         let document = self.document();
         let pressed = document.panel(from).ok_or(SessionError::NoSuchPanel)?;
         let wall = crate::joints::solid_of(document, from).ok_or(SessionError::NotAWall)?;
@@ -668,18 +681,20 @@ impl History {
             let beside = other.lo[across] <= point[across] && point[across] <= other.hi[across];
             (other.normal == n && level && beside).then_some((p.id, other))
         });
-        // The nearest on each side; the pressed face's side is tried first.
+        // The one to reach on each side; the pressed face's side is tried first.
         let mut behind: Option<(PanelId, f64)> = None;
         let mut ahead: Option<(PanelId, f64)> = None;
         for (id, other) in facing {
+            // Nearer wins, or farther when reaching all the way.
+            let better = |gap: f64, best: f64| if far { gap > best } else { gap < best };
             if other.lo[n] >= wall.hi[n] - 1e-6 {
                 let gap = other.lo[n] - wall.hi[n];
-                if ahead.is_none_or(|(_, g)| gap < g) {
+                if ahead.is_none_or(|(_, g)| better(gap, g)) {
                     ahead = Some((id, gap));
                 }
             } else if other.hi[n] <= wall.lo[n] + 1e-6 {
                 let gap = wall.lo[n] - other.hi[n];
-                if behind.is_none_or(|(_, g)| gap < g) {
+                if behind.is_none_or(|(_, g)| better(gap, g)) {
                     behind = Some((id, gap));
                 }
             }
@@ -988,7 +1003,11 @@ impl History {
                 .iter()
                 .find(|j| (j.panels == [a, b]) || (j.panels == [b, a]))
                 .ok_or(SessionError::NoSuchJoint)?;
-            let ends = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
+            let mut ends = [0, 1].map(|i| JointEnd { panel: met.panels[i], edge: met.edges[i] });
+            // Where panels cross, the order asked for is the choice: the first is slotted from above.
+            if met.meeting == crate::joints::Meeting::Cross && met.panels != [a, b] {
+                ends.swap(0, 1);
+            }
             match self.document().joint_between(a, b).cloned() {
                 Some(old) => {
                     let new = Joint { id: old.id, a: ends[0], b: ends[1], kind, finger_width, finger_count };

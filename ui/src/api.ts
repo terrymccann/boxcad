@@ -55,12 +55,12 @@ export interface Plane {
 
 /** A place where two panels meet, and how they are joined there. */
 export interface JointView {
-  /** The panel whose edge ends against the other, then the other. */
+  /** The panel whose edge ends against the other, then the other. Where they cross: the one slotted from above, then the one from below. */
   panels: [number, number];
   names: [string, string];
-  meeting: "corner" | "tee";
+  meeting: "corner" | "tee" | "cross";
   /** The joint as it is made: fingers at a corner, tabs through slots at a tee, or nothing cut. */
-  kind: "finger" | "tab_slot" | "butt";
+  kind: "finger" | "tab_slot" | "half_lap" | "butt";
   /** Whether its settings were chosen by the user, or are the app's. */
   chosen: boolean;
   /** The ends of the line the panels meet along, in space. */
@@ -222,10 +222,10 @@ export const api = {
   setWallsHeight: (panels: number[], height: number) => ask("set_walls_height", { panels, height, in_drag: true }),
   /**
    * Stand a divider against an upright panel, reaching across to the panel
-   * facing it. `point` is where the first panel was pressed. The divider is
-   * the newest panel.
+   * facing it, or with `far` to the farthest one, crossing any between.
+   * `point` is where the first panel was pressed. The divider is the newest panel.
    */
-  addDivider: (from: number, point: Vec3) => ask("add_divider", { from, point }),
+  addDivider: (from: number, point: Vec3, far: boolean) => ask("add_divider", { from, point, far }),
   /** Slide a divider so its middle is at `at` along the axis it faces, as one moment of a drag. */
   setDividerAt: (id: number, at: number, snap: number | null) => ask("set_divider_at", { id, at, snap, in_drag: true }),
   /** Put a divider's nearer face a distance from the start of its space, and choose what it keeps. */
