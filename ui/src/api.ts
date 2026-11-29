@@ -107,6 +107,15 @@ export type LicenseStanding =
   | { state: "trial_ended" }
   | { state: "needs_renewal"; name: string; updates_until: string; released: string; days_left: number };
 
+/** One way a moved panel was snapped into line with another. */
+export interface Snap {
+  /** 0, 1 or 2: along the world's X, Y or Z. */
+  axis: number;
+  alignment: "touching" | "flush" | "centered" | "inset";
+  panel: number;
+  name: string;
+}
+
 /** Everything the interface shows for the open design. */
 export interface Snapshot {
   /** The project file's name without its extension, or "Untitled". */
@@ -122,6 +131,8 @@ export interface Snapshot {
   scene: Scene;
   /** The parts as they will be cut, with anything to know before cutting. */
   flat: { sheets: FlatSheet[]; warnings: string[] };
+  /** What the move just asked for snapped to, if anything. */
+  snaps: Snap[];
   license: LicenseStanding;
 }
 
@@ -194,6 +205,14 @@ export const api = {
   movePanelEdge: (id: number, edge: number, to: Vec2, inDrag: boolean) =>
     ask("move_panel_edge", { id, edge, to, in_drag: inDrag }),
   deletePanel: (id: number) => ask("delete_panel", { id }),
+  /**
+   * Move a panel by a distance along X, Y and Z, as one moment of a drag. With
+   * `snap`, a reach in millimeters, a sideways move is nudged into line with
+   * whatever is within that reach.
+   */
+  movePanel: (id: number, by: Vec3, snap: number | null) => ask("move_panel", { id, by, snap, in_drag: true }),
+  /** Make a copy of a panel in the same place, ready to be dragged away. It is the newest panel. */
+  copyPanel: (id: number) => ask("copy_panel", { id }),
   enterLicense: (key: string) => ask("enter_license", { key }),
   /** Forget the license key, for moving it to another computer. */
   removeLicense: () => ask("remove_license"),

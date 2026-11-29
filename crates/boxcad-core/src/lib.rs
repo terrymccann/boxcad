@@ -24,6 +24,7 @@ pub mod rect;
 pub mod sample;
 pub mod scene;
 pub mod session;
+pub mod snap;
 
 pub use edit::{Edit, EditError, Item, ItemId};
 pub use history::History;

@@ -27,6 +27,7 @@ const PATHS = {
   slot: "M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z",
   // Modify
   pushPull: "M5 15h14v5H5zM12 12V3M8 7l4-4 4 4",
+  copy: "M9 9h11v11H9zM5 15V4h11",
   move: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3",
   roundCorner: "M5 20v-8a7 7 0 0 1 7-7h8",
   profileEdge: "M4 15c4 0 4-8 8-8s4 8 8 8M4 20h16",

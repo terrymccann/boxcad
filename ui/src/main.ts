@@ -7,11 +7,12 @@ import { FlatCard } from "./flat-card";
 import { JointCard } from "./joint-card";
 import { LicenseCard, standingInBrief } from "./license-card";
 import { MaterialCard } from "./material-card";
+import { MoveCard } from "./move-card";
 import { PanelCard } from "./panel-card";
 import { PanelToolCard } from "./panel-tool-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { BoxTool, JointTool, PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
+import { BoxTool, JointTool, MoveTool, PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { Viewport, type ViewTool } from "./viewport";
@@ -33,9 +34,12 @@ let pickedJoint: [number, number] | null = null;
 function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   current = snapshot;
   boxTool.sync(snapshot);
+  moveTool.sync(snapshot);
+  copyTool.sync(snapshot);
   if (!snapshot.scene.panels.some((p) => p.id === selected)) selected = null;
   viewport.show(snapshot.scene, { frame });
-  viewport.select(selected);
+  // The panel a move tool has hold of is outlined like a selected one.
+  viewport.select(selected ?? moveTool.moving?.panel ?? copyTool.moving?.panel ?? null);
   pills.update(snapshot, selected);
   materialCard.update(snapshot);
   if (selected !== null) {
@@ -142,11 +146,23 @@ boxTool.onChange = (shape) => {
   if (viewport.usingTool(boxTool)) hint.textContent = boxHint();
 };
 
+const moveTool = new MoveTool(toolHost, false);
+const copyTool = new MoveTool(toolHost, true);
+for (const tool of [moveTool, copyTool]) {
+  tool.onChange = (moving) => {
+    if (!viewport.usingTool(tool)) return;
+    moveCard.update(moving, current?.display_units ?? "mm");
+    viewport.select(moving?.panel ?? null);
+  };
+}
+
 const jointTool = new JointTool(toolHost);
 jointTool.onPick = pickJoint;
 
 const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
   joint: { tool: jointTool, hint: () => "Click a joint to change it" },
+  move: { tool: moveTool, hint: () => "Drag a panel to move it, or pick one and type a distance" },
+  copy: { tool: copyTool, hint: () => "Drag a panel to pull a copy off it" },
   box: { tool: boxTool, hint: boxHint },
   panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
   "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
@@ -163,7 +179,8 @@ function useTool(id: string | null) {
   // place, so the others are put away for them.
   const drawingPanel = entry?.tool === panelTool;
   const drawingBox = entry?.tool === boxTool;
-  if (drawingPanel || drawingBox) {
+  const moving = entry?.tool === moveTool || entry?.tool === copyTool;
+  if (drawingPanel || drawingBox || moving) {
     select(null);
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
@@ -176,6 +193,8 @@ function useTool(id: string | null) {
   panelToolCard.setOpen(drawingPanel, panelTool.sits);
   boxToolCard.update(boxTool.shape, current?.display_units ?? "mm");
   boxToolCard.setOpen(drawingBox);
+  moveCard.update(null, current?.display_units ?? "mm");
+  moveCard.setOpen(moving, entry?.tool === copyTool);
 }
 
 const toolbar = new Toolbar(workspace, useTool);
@@ -247,6 +266,7 @@ function openLicense() {
   materialCard.setOpen(false);
   panelToolCard.setOpen(false);
   boxToolCard.setOpen(false);
+  moveCard.setOpen(false);
   pickJoint(null);
   licenseCard.setOpen(true);
 }
@@ -284,6 +304,7 @@ const pills = new Pills(workspace, {
       licenseCard.setOpen(false);
       panelToolCard.setOpen(false);
       boxToolCard.setOpen(false);
+      moveCard.setOpen(false);
       pickJoint(null);
     }
     materialCard.setOpen(open);
@@ -341,6 +362,13 @@ const boxToolCard = new BoxToolCard(workspace, {
   // Closing the card by hand finishes the box and puts the tool away.
   closed: () => {
     if (viewport.usingTool(boxTool)) useTool(null);
+  },
+});
+const moveCard = new MoveCard(workspace, {
+  setBy: (by) => (viewport.usingTool(copyTool) ? copyTool : moveTool).setBy(by),
+  // Closing the card by hand finishes the move and puts the tool away.
+  closed: () => {
+    if (viewport.usingTool(moveTool) || viewport.usingTool(copyTool)) useTool(null);
   },
 });
 const jointCard = new JointCard(workspace, {
