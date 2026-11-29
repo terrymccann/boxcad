@@ -11,6 +11,8 @@ export interface JointActions {
    * to the app. Rejects with the reason if refused.
    */
   set(a: number, b: number, kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null): Promise<void>;
+  /** Give several joints the same settings, as one step. */
+  setMany(joints: [number, number][], kind: "finger" | "butt", fingerWidth: number | null, fingerCount: number | null): Promise<void>;
   /** The card was closed, so no joint should stay picked. */
   closed(): void;
 }
@@ -23,7 +25,9 @@ export class JointCard {
   private width = numberField("Finger width");
   private count = numberField("Fingers");
   private note = document.createElement("div");
+  private spread = document.createElement("div");
   private joint: JointView | null = null;
+  private all: JointView[] = [];
   private units: Units = "mm";
 
   constructor(host: HTMLElement, private actions: JointActions) {
@@ -46,12 +50,13 @@ export class JointCard {
     onCommit(this.width.input, () => this.commitWidth(), () => this.fill());
     onCommit(this.count.input, () => this.commitCount(), () => this.fill());
     this.note.className = "note problem";
-    this.frame.body.append(this.between.row, this.length.row, kindRow, this.width.row, this.count.row, this.note);
+    this.frame.body.append(this.between.row, this.length.row, kindRow, this.width.row, this.count.row, this.note, this.spread);
   }
 
-  /** Show a joint, or close if there is none. */
-  update(joint: JointView | null, units: Units) {
+  /** Show a joint, or close if there is none. `all` is every joint in the design. */
+  update(joint: JointView | null, units: Units, all: JointView[]) {
     this.joint = joint;
+    this.all = all;
     this.units = units;
     this.frame.setOpen(joint !== null);
     this.fill();
@@ -71,7 +76,34 @@ export class JointCard {
     this.count.unit.textContent = "";
     this.note.textContent = joint.problem ?? "";
     this.note.hidden = !joint.problem;
+    this.fillSpread(joint);
     this.frame.fail(null);
+  }
+
+  /** The buttons that give this joint's settings to other joints. */
+  private fillSpread(joint: JointView) {
+    const caption = document.createElement("p");
+    caption.className = "card-caption";
+    caption.textContent = "Use these settings for";
+    const button = (label: string, others: JointView[]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "card-button";
+      b.textContent = label;
+      // A joint made butt only because it could not be cut was still asked for as fingers.
+      const kind = joint.problem ? "finger" : joint.kind;
+      const pairs = others.map((j) => j.panels);
+      b.addEventListener("click", () => void this.frame.run(() => this.actions.setMany(pairs, kind, joint.asked_width, joint.asked_count)));
+      return b;
+    };
+    const on = (panel: number) => this.all.filter((j) => j.panels.includes(panel));
+    this.spread.replaceChildren(
+      caption,
+      button(`All joints on ${joint.names[0]}`, on(joint.panels[0])),
+      button(`All joints on ${joint.names[1]}`, on(joint.panels[1])),
+      button("Every joint", this.all),
+    );
+    this.spread.hidden = this.all.length < 2;
   }
 
   private commitWidth() {

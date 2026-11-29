@@ -36,6 +36,7 @@ export class FlatCard {
 
     this.sheets.className = "flat-sheets";
     this.kerf.className = "flat-kerf";
+    this.notes.className = "flat-notes";
     this.root.append(handle, header, this.sheets, this.kerf, this.notes);
     host.appendChild(this.root);
     // Its home is the bottom-left corner.

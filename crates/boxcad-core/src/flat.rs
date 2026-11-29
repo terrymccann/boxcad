@@ -62,11 +62,19 @@ pub fn flat(document: &Document) -> Flat {
 /// Lay out a design whose joints have already been worked out.
 pub fn flat_of(document: &Document, built: &Built) -> Flat {
     let mut sheets = Vec::new();
-    let mut warnings: Vec<String> = built
-        .joints
-        .iter()
-        .filter_map(|j| Some(format!("{} and {} are butt-jointed. {}", j.names[0], j.names[1], j.problem.as_ref()?)))
-        .collect();
+    // Panels too narrow to joint are named together, once; any other joint
+    // that could not be made as asked is named with its reason.
+    let mut warnings: Vec<String> = Vec::new();
+    if let Some((last, rest)) = built.too_narrow.split_last() {
+        let names = if rest.is_empty() { last.clone() } else { format!("{} and {last}", rest.join(", ")) };
+        let verb = if rest.is_empty() { "is" } else { "are" };
+        warnings.push(format!("{names} {verb} too narrow to joint: {}", crate::joints::NARROW_RULE));
+    }
+    warnings.extend(built.joints.iter().filter_map(|j| {
+        let problem = j.problem.as_ref()?;
+        let narrow = j.names.iter().any(|n| built.too_narrow.contains(n));
+        (!narrow).then(|| format!("{} and {} are butt-jointed. {problem}", j.names[0], j.names[1]))
+    }));
 
     for material in &document.materials {
         let mut parts = Vec::new();

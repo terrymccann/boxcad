@@ -60,7 +60,7 @@ async function change(request: Promise<Snapshot>) {
 function showJoint(snapshot: Snapshot) {
   const joint = pickedJoint && snapshot.scene.joints.find((j) => j.panels[0] === pickedJoint![0] && j.panels[1] === pickedJoint![1]);
   if (!joint) pickedJoint = null;
-  jointCard.update(joint || null, snapshot.display_units);
+  jointCard.update(joint || null, snapshot.display_units, snapshot.scene.joints);
   viewport.showJoints(viewport.usingTool(jointTool), pickedJoint);
 }
 
@@ -345,6 +345,7 @@ const boxToolCard = new BoxToolCard(workspace, {
 });
 const jointCard = new JointCard(workspace, {
   set: (a, b, kind, width, count) => change(api.setJoint(a, b, kind, width, count)),
+  setMany: (joints, kind, width, count) => change(api.setJoints(joints, kind, width, count)),
   closed: () => {
     if (pickedJoint) pickJoint(null);
   },
