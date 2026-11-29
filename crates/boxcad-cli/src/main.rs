@@ -117,6 +117,9 @@ enum Command {
         /// How many dividers stand across the box, evenly spaced
         #[arg(long, default_value_t = 0)]
         dividers: u32,
+        /// How many more dividers run front to back, crossing those
+        #[arg(long, default_value_t = 0)]
+        crossing: u32,
     },
     /// Turn a saved project into files a laser can cut, one per sheet.
     Export {
@@ -156,14 +159,14 @@ fn main() -> ExitCode {
         Command::Sample { path, width, length, thickness, kerf, sits } => {
             sample(&path, width, length, thickness, kerf, sits)
         }
-        Command::Box { path, width, length, height, thickness, kerf, floor, raised, dividers } => {
+        Command::Box { path, width, length, height, thickness, kerf, floor, raised, dividers, crossing } => {
             use boxcad_core::boxes::{BoxShape, FloorFit};
             let floor = match floor {
                 Floor::Under => FloorFit::Under,
                 Floor::Inside => FloorFit::Inside,
             };
             let shape = BoxShape { a: [0.0, 0.0], b: [width, length], height, floor, raised };
-            sample_box(&path, shape, thickness, kerf, dividers)
+            sample_box(&path, shape, thickness, kerf, dividers, crossing)
         }
         Command::Info { path } => info(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
@@ -194,8 +197,15 @@ fn sample(path: &Path, width: f64, length: f64, thickness: f64, kerf: f64, sits:
     Ok(())
 }
 
-fn sample_box(path: &Path, shape: boxcad_core::boxes::BoxShape, thickness: f64, kerf: f64, dividers: u32) -> Outcome {
-    let history = boxcad_core::sample::divided_box(shape, thickness, kerf, dividers)?;
+fn sample_box(
+    path: &Path,
+    shape: boxcad_core::boxes::BoxShape,
+    thickness: f64,
+    kerf: f64,
+    dividers: u32,
+    crossing: u32,
+) -> Outcome {
+    let history = boxcad_core::sample::divided_box(shape, thickness, kerf, dividers, crossing)?;
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
     Ok(())
@@ -258,10 +268,12 @@ fn info(path: &Path) -> Outcome {
             boxcad_core::joints::Made::TabSlot => {
                 format!("{} tabs through slots, each {:.2} mm", j.finger_count / 2, j.finger_width)
             }
+            boxcad_core::joints::Made::HalfLap => format!("half-lap, {} slotted from above", j.names[0]),
             boxcad_core::joints::Made::Butt => "butt".to_owned(),
         };
         let chosen = if j.chosen { ", as chosen" } else { "" };
-        println!("    {} into {}: {:.2} mm long, {made}{chosen}", j.names[0], j.names[1], j.length);
+        let how = if j.meeting == boxcad_core::joints::Meeting::Cross { "crossing" } else { "into" };
+        println!("    {} {how} {}: {:.2} mm long, {made}{chosen}", j.names[0], j.names[1], j.length);
         if let Some(problem) = &j.problem {
             println!("      {problem}");
         }

@@ -67,22 +67,27 @@ pub fn open_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64) -> Res
 }
 
 /// The same box with `dividers` standing across it, evenly spaced from front
-/// to back, each three quarters of the walls' height. They are placed the way
-/// the Divider tool places them: pressed on the left wall, and held between
-/// the left and right walls.
-pub fn divided_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64, dividers: u32) -> Result<History, String> {
+/// to back, and `crossing` more running front to back through them, evenly
+/// spaced from left to right. Each is three quarters of the walls' height.
+/// They are placed the way the Divider tool places them: pressed on a wall,
+/// and held between it and the wall it faces.
+pub fn divided_box(shape: crate::boxes::BoxShape, thickness: f64, kerf: f64, dividers: u32, crossing: u32) -> Result<History, String> {
     let mut history = open_box(shape, thickness, kerf)?;
     let outside = crate::rect::Rect::spanning(shape.a, shape.b);
-    let inside = outside.length() - 2.0 * thickness;
     let rise = (shape.height - thickness) * 0.75;
-    let left_wall = history.document().panels[3].id;
-    for i in 1..=dividers {
-        // The middle of each divider sits at an even share of the inside length.
-        let middle = outside.min[1] + thickness + inside * f64::from(i) / f64::from(dividers + 1);
-        let pressed = [outside.min[0] + thickness, middle, thickness + rise / 2.0];
-        let divider = history.add_divider(left_wall, pressed).map_err(|e| e.to_string())?;
-        history.set_panel_size(divider, 1.0, rise).map_err(|e| e.to_string())?;
-        history.end_stroke();
+    let (front_wall, left_wall) = (history.document().panels[1].id, history.document().panels[3].id);
+    // Along the box's length, then along its width.
+    for (wall, count, axis) in [(left_wall, dividers, 1), (front_wall, crossing, 0)] {
+        let inside = outside.max[axis] - outside.min[axis] - 2.0 * thickness;
+        for i in 1..=count {
+            // The middle of each divider sits at an even share of the inside.
+            let middle = outside.min[axis] + thickness + inside * f64::from(i) / f64::from(count + 1);
+            let mut pressed = [outside.min[0] + thickness, outside.min[1] + thickness, thickness + rise / 2.0];
+            pressed[axis] = middle;
+            let divider = history.add_divider_reaching(wall, pressed, true).map_err(|e| e.to_string())?;
+            history.set_panel_size(divider, 1.0, rise).map_err(|e| e.to_string())?;
+            history.end_stroke();
+        }
     }
     Ok(history)
 }

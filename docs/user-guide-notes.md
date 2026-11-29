@@ -120,7 +120,16 @@ A divider can only slide along its walls and change height at its top edge.
 Deleting either panel it runs between frees it where it stands. A copy of a
 divider is held between the same two panels.
 
-Dividers that cross are not jointed to each other yet.
+The Divider tool's card chooses how far a new divider reaches: to the next
+panel it meets, or all the way to the far wall. One that reaches all the way
+crosses any dividers between and is joined to each with a half-lap: both are
+slotted half way, one from above and one from below, and slide together. The
+earlier divider is slotted from above, so the later one drops onto it. The
+Joint tool's card for a crossing says which is which and can swap them.
+
+The divider slotted from below gives up any floor tab that would stand in or
+right beside its slot, and the floor loses the matching slot. The joint card
+still shows the number of tabs it would have had.
 
 ## Names for sizes
 
