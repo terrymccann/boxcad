@@ -31,8 +31,8 @@ const GROUPS: Group[] = [
     tools: [
       ready("box", "Box", "box"),
       soon("polygon-box", "Polygon box", "polygonBox"),
-      soon("floor", "Floor", "floor"),
-      soon("walls", "Walls", "walls"),
+      ready("floor", "Floor", "floor"),
+      ready("walls", "Walls", "walls"),
       soon("divider", "Divider", "divider"),
       ready("panel", "Panel", "panel"),
       soon("lid", "Lid", "lid"),

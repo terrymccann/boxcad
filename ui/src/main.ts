@@ -12,9 +12,10 @@ import { PanelCard } from "./panel-card";
 import { PanelToolCard } from "./panel-tool-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { BoxTool, JointTool, MoveTool, PanelTool, PushPullTool, type Sits, type ToolHost } from "./tools";
+import { BoxTool, JointTool, MoveTool, PanelTool, PushPullTool, WallsTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
+import { WallsToolCard } from "./walls-tool-card";
 import { Viewport, type ViewTool } from "./viewport";
 
 const workspace = document.getElementById("workspace")!;
@@ -34,6 +35,7 @@ let pickedJoint: [number, number] | null = null;
 function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   current = snapshot;
   boxTool.sync(snapshot);
+  wallsTool.sync(snapshot);
   moveTool.sync(snapshot);
   copyTool.sync(snapshot);
   if (!snapshot.scene.panels.some((p) => p.id === selected)) selected = null;
@@ -146,6 +148,14 @@ boxTool.onChange = (shape) => {
   if (viewport.usingTool(boxTool)) hint.textContent = boxHint();
 };
 
+const wallsTool = new WallsTool(toolHost);
+const wallsHint = () =>
+  wallsTool.height === null ? "Press a floor and drag up to raise walls" : "Type the box height, then press Done";
+wallsTool.onChange = (height) => {
+  wallsToolCard.update(height, current?.display_units ?? "mm");
+  if (viewport.usingTool(wallsTool)) hint.textContent = wallsHint();
+};
+
 const moveTool = new MoveTool(toolHost, false);
 const copyTool = new MoveTool(toolHost, true);
 for (const tool of [moveTool, copyTool]) {
@@ -164,6 +174,8 @@ const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
   move: { tool: moveTool, hint: () => "Drag a panel to move it, or pick one and type a distance" },
   copy: { tool: copyTool, hint: () => "Drag a panel to pull a copy off it" },
   box: { tool: boxTool, hint: boxHint },
+  floor: { tool: new PanelTool(toolHost, true), hint: () => "Drag on the ground to draw a floor" },
+  walls: { tool: wallsTool, hint: wallsHint },
   panel: { tool: panelTool, hint: () => PANEL_HINTS[panelTool.sits] },
   "push-pull": { tool: new PushPullTool(toolHost), hint: () => "Drag an edge of a panel to resize it" },
 };
@@ -180,7 +192,8 @@ function useTool(id: string | null) {
   const drawingPanel = entry?.tool === panelTool;
   const drawingBox = entry?.tool === boxTool;
   const moving = entry?.tool === moveTool || entry?.tool === copyTool;
-  if (drawingPanel || drawingBox || moving) {
+  const raising = entry?.tool === wallsTool;
+  if (drawingPanel || drawingBox || moving || raising) {
     select(null);
     materialCard.setOpen(false);
     licenseCard.setOpen(false);
@@ -193,6 +206,8 @@ function useTool(id: string | null) {
   panelToolCard.setOpen(drawingPanel, panelTool.sits);
   boxToolCard.update(boxTool.shape, current?.display_units ?? "mm");
   boxToolCard.setOpen(drawingBox);
+  wallsToolCard.update(wallsTool.height, current?.display_units ?? "mm");
+  wallsToolCard.setOpen(raising);
   moveCard.update(null, current?.display_units ?? "mm");
   moveCard.setOpen(moving, entry?.tool === copyTool);
 }
@@ -267,6 +282,7 @@ function openLicense() {
   panelToolCard.setOpen(false);
   boxToolCard.setOpen(false);
   moveCard.setOpen(false);
+  wallsToolCard.setOpen(false);
   pickJoint(null);
   licenseCard.setOpen(true);
 }
@@ -305,6 +321,7 @@ const pills = new Pills(workspace, {
       panelToolCard.setOpen(false);
       boxToolCard.setOpen(false);
       moveCard.setOpen(false);
+      wallsToolCard.setOpen(false);
       pickJoint(null);
     }
     materialCard.setOpen(open);
@@ -362,6 +379,14 @@ const boxToolCard = new BoxToolCard(workspace, {
   // Closing the card by hand finishes the box and puts the tool away.
   closed: () => {
     if (viewport.usingTool(boxTool)) useTool(null);
+  },
+});
+const wallsToolCard = new WallsToolCard(workspace, {
+  setHeight: (height) => wallsTool.setHeight(height),
+  done: () => useTool(null),
+  // Closing the card by hand finishes the walls and puts the tool away.
+  closed: () => {
+    if (viewport.usingTool(wallsTool)) useTool(null);
   },
 });
 const moveCard = new MoveCard(workspace, {

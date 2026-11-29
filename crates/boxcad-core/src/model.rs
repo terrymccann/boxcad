@@ -1,7 +1,7 @@
 //! The document: plain data describing a design. It holds what the user drew
 //! and chose, never the cut geometry worked out from it.
 
-use crate::id::{EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
+use crate::id::{AttachmentId, EntityId, JointId, MaterialId, PanelId, ParameterId, SketchId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -224,6 +224,18 @@ impl Joint {
     }
 }
 
+/// A wall holding on to the floor it stands on. The wall stands along one edge
+/// of the floor and follows it when the floor moves or changes size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: AttachmentId,
+    /// The wall.
+    pub panel: PanelId,
+    /// The floor it stands on, and the edge of the floor's outline it stands along.
+    pub to: PanelId,
+    pub edge: EntityId,
+}
+
 /// The fewest fingers a finger joint can have: one on one panel between two on the other.
 pub const FEWEST_FINGERS: u32 = 3;
 
@@ -266,6 +278,8 @@ pub struct Document {
     #[serde(default)]
     pub joints: Vec<Joint>,
     #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
     pub parameters: Vec<Parameter>,
     /// The next unused id. It only ever goes up, so ids are never reused.
     pub next_id: u64,
@@ -300,6 +314,12 @@ pub enum ModelError {
     JointWithItself,
     #[error("two joints are both between panels {0} and {1}")]
     DuplicateJoint(PanelId, PanelId),
+    #[error("an attachment refers to panel {0}, which does not exist")]
+    AttachmentWithoutPanel(PanelId),
+    #[error("an attachment refers to an edge that panel {0} does not have")]
+    AttachmentWithoutEdge(PanelId),
+    #[error("panel {0} is attached more than once, or to itself")]
+    AttachedTwice(PanelId),
     #[error("Finger count must be an odd number, 3 or more")]
     BadFingerCount,
     #[error("Joint clearance must be between -{MOST_CLEARANCE} and {MOST_CLEARANCE} mm")]
@@ -322,6 +342,7 @@ impl Document {
             sketches: Vec::new(),
             panels: Vec::new(),
             joints: Vec::new(),
+            attachments: Vec::new(),
             parameters: Vec::new(),
             next_id: 1,
         }
@@ -430,6 +451,19 @@ impl Document {
             }
             if j.finger_count.is_some_and(|n| n < FEWEST_FINGERS || n % 2 == 0) {
                 return Err(ModelError::BadFingerCount);
+            }
+        }
+
+        for (i, a) in self.attachments.iter().enumerate() {
+            claim(a.id.0)?;
+            let wall = self.panel(a.panel).ok_or(ModelError::AttachmentWithoutPanel(a.panel))?;
+            let floor = self.panel(a.to).ok_or(ModelError::AttachmentWithoutPanel(a.to))?;
+            if wall.id == floor.id || self.attachments[..i].iter().any(|other| other.panel == a.panel) {
+                return Err(ModelError::AttachedTwice(a.panel));
+            }
+            let has_edge = self.sketch(floor.sketch).is_some_and(|s| s.entities.iter().any(|e| e.id == a.edge));
+            if !has_edge {
+                return Err(ModelError::AttachmentWithoutEdge(a.to));
             }
         }
 

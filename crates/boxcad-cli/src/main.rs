@@ -234,6 +234,11 @@ fn info(path: &Path) -> Outcome {
             }
         }
     }
+    println!("  walls standing on a floor: {}", doc.attachments.len());
+    for a in &doc.attachments {
+        let name = |id| doc.panel(id).map_or("?", |p| p.name.as_str());
+        println!("    {} on {}", name(a.panel), name(a.to));
+    }
     println!("  joints: {}", scene.joints.len());
     for j in &scene.joints {
         let made = match j.kind {

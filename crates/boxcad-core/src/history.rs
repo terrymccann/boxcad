@@ -107,7 +107,15 @@ impl History {
         if self.stroke != Some(key) {
             return self.apply_opening_stroke(label, edit, key);
         }
-        self.document.apply(edit)?;
+        // Unlike a drag on one item, a later moment may change things an
+        // earlier one left alone, so each moment's inverse is kept: undoing
+        // the step undoes the newest moment first.
+        let inverse = self.document.apply(edit)?;
+        let step = self.undo.last_mut().expect("a drag in progress has a step");
+        match &mut step.edit {
+            Edit::Group(moments) => moments.insert(0, inverse),
+            first => *first = Edit::Group(vec![inverse, std::mem::replace(first, Edit::Group(Vec::new()))]),
+        }
         self.state = self.next_state;
         self.next_state += 1;
         Ok(())
