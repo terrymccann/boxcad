@@ -210,6 +210,31 @@ Either row can be left at "Not tried"; only the rows chosen are applied. If
 the kerf row is left out, the bottom row is worked out with the kerf already
 typed. Cut a new strip after changing the thickness, and for each material.
 
+## Nesting
+
+Flat parts shows every part where it will be cut. Parts are nested for each
+material on as few sheets as the app can manage, or on areas the size of the
+laser bed where that is smaller.
+
+- Parts are packed by their bounding rectangles, with 3 mm between them and
+  at the sheet's edges. Fingers of neighbouring parts do not mesh.
+- A part stays the way it was drawn unless turning parts a quarter turn saves
+  a sheet, or is the only way a part fits. Grain direction is not taken into
+  account yet.
+- The same design always gives the same layout.
+- Export writes one file per sheet.
+
+## A part too big to cut
+
+A part that fits its sheet, or the laser bed's reach, neither way round is
+shown on its own in Flat parts with a warning. Export then stops before
+asking for a file, names the part and the area it has to fit, and offers to
+open the material card. Nothing is exported, not even the parts that fit, and
+a part is never cut down to fit.
+
+To make room: make the part smaller, type a larger sheet size for its
+material, or type a larger laser bed.
+
 ## The laser bed
 
 The laser's bed size is a setting of the machine, not of a design or a

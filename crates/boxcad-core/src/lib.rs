@@ -22,6 +22,7 @@ pub mod library;
 pub mod machine;
 pub mod license;
 pub mod model;
+pub mod nest;
 pub mod offset;
 pub mod outline;
 pub mod rect;

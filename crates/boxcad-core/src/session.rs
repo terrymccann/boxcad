@@ -37,6 +37,9 @@ pub enum SessionError {
     NotADesignRequest,
     #[error("Draw a panel before exporting")]
     NothingToExport,
+    /// A part is too big for its sheet. Export stops; nothing is cut down to fit.
+    #[error("{0}")]
+    Oversized(String),
     #[error("Add a material before drawing a panel")]
     NoMaterial,
     #[error("That panel no longer exists")]
@@ -434,6 +437,9 @@ pub struct Snapshot {
     pub scene: Scene,
     /// The fit test strip of the material being drawn in, to picture it.
     pub fit_strip: Option<crate::fit_test::Strip>,
+    /// Why export would stop, if a part is too big for its sheet: what to
+    /// tell the user, and what they can do about it.
+    pub export_stop: Option<String>,
     /// The parts as they will be cut, laid out on sheets.
     pub flat: Flat,
     /// What the move just asked for snapped to, if it was a move and it snapped.
@@ -571,6 +577,7 @@ impl History {
         let document = self.document();
         let built = crate::joints::build(document);
         let file_name = self.file().and_then(|f| f.file_stem()).map(|n| n.to_string_lossy().into_owned());
+        let flat = flat_of(document, &built, self.bed());
         Snapshot {
             name: file_name.unwrap_or_else(|| document.name.clone()),
             file: self.file().map(|f| f.to_string_lossy().into_owned()),
@@ -582,7 +589,8 @@ impl History {
             drawing_material: self.drawing_material().map(|m| m.id),
             scene: scene_of(document, &built),
             fit_strip: self.drawing_material().map(|m| crate::fit_test::strip(m.thickness)),
-            flat: flat_of(document, &built, self.bed()),
+            export_stop: crate::export::oversized(&flat),
+            flat,
             snaps: Vec::new(),
         }
     }
@@ -1585,6 +1593,7 @@ fn export_error(path: &std::path::Path, problem: crate::export::ExportError) -> 
     use crate::export::ExportError;
     match problem {
         ExportError::NothingToCut => SessionError::NothingToExport,
+        ExportError::Oversized(problem) => SessionError::Oversized(problem),
         ExportError::Io(e) => file_error("export", path, crate::file::FileError::Io(e)),
     }
 }
@@ -3149,6 +3158,38 @@ mod tests {
         let s = app.request(Request::ClearBed).unwrap();
         assert_eq!((s.bed, s.design.flat.sheets[0].width, s.design.flat.sheets[0].bed_limited), (None, 600.0, false));
         assert_eq!(serde_json::to_value(&s).unwrap()["bed"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn export_stops_when_a_part_is_too_big_and_says_what_to_do() {
+        let mut h = new_design();
+        h.add_panel([0.0, 0.0], [700.0, 100.0]).unwrap();
+        h.end_stroke();
+        h.add_panel([0.0, 200.0], [50.0, 250.0]).unwrap();
+        h.end_stroke();
+        let path = temp("too-big.svg");
+        let refused = h.request(export_to(&path)).unwrap_err();
+        assert_eq!(
+            refused,
+            "Nothing was exported: Panel 1 is larger than the 600 × 400 mm sheet of Birch ply. \
+             Make the part smaller, or set a larger sheet size in the material card"
+        );
+        assert!(!path.exists() && !path.with_file_name("too-big-1.svg").exists(), "not even the parts that fit");
+
+        // The laser's bed is named when it is what limits the area.
+        h.set_bed(Some(SheetSize { width: 300.0, length: 40.0 }));
+        assert_eq!(
+            h.request(export_to(&path)).unwrap_err(),
+            "Nothing was exported: Panel 1 and Panel 2 are larger than the 300 × 40 mm the laser's bed reaches. \
+             Make the part smaller, or set a larger laser bed in the material card"
+        );
+
+        // With room made for it, the same design exports.
+        h.set_bed(None);
+        let material = h.document().materials[0].id;
+        h.set_material_sheet(material, 800.0, 400.0).unwrap();
+        h.request(export_to(&path)).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     fn export_to(path: &std::path::Path) -> Request {
