@@ -130,6 +130,8 @@ export interface FlatPart {
   /** The paths the laser follows, in millimeters from the sheet's bottom-left, y up. */
   cuts: Vec2[][];
   /** Whether the part is too big for its sheet. */
+  /** Whether the part was turned a quarter turn to nest better. */
+  turned: boolean;
   oversized: boolean;
 }
 
@@ -180,6 +182,8 @@ export interface Snapshot {
   /** That material's fit test strip, to picture it. */
   fit_strip: FitStrip | null;
   scene: Scene;
+  /** Why export would stop, if a part is too big for its sheet. */
+  export_stop: string | null;
   /** The parts as they will be cut, with anything to know before cutting. */
   flat: { sheets: FlatSheet[]; warnings: string[] };
   /** What the move just asked for snapped to, if anything. */

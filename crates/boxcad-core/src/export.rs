@@ -45,8 +45,30 @@ impl Format {
 pub enum ExportError {
     #[error("there is nothing to export yet")]
     NothingToCut,
+    /// A part is too big for its sheet, and is never cut down to fit unasked.
+    #[error("{0}")]
+    Oversized(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Why a layout cannot be exported, if a part in it is too big for its sheet:
+/// which parts, the area they must fit, and what the user can do about it.
+pub fn oversized(flat: &Flat) -> Option<String> {
+    let big = flat.oversized();
+    let (first, sheet) = big.first()?;
+    let who = match big.len() {
+        1 => format!("{} is", first.name),
+        2 => format!("{} and {} are", first.name, big[1].0.name),
+        n => format!("{} and {} more parts are", first.name, n - 1),
+    };
+    let area = format!("{} × {} mm", number(sheet.width), number(sheet.length));
+    let (limit, remedy) = if sheet.bed_limited {
+        (format!("the {area} the laser's bed reaches"), "Make the part smaller, or set a larger laser bed")
+    } else {
+        (format!("the {area} sheet of {}", sheet.material), "Make the part smaller, or set a larger sheet size")
+    };
+    Some(format!("Nothing was exported: {who} larger than {limit}. {remedy} in the material card"))
 }
 
 /// The text of one sheet's file.
@@ -62,6 +84,9 @@ pub fn render(sheet: &FlatSheet, format: Format) -> String {
 pub fn write(flat: &Flat, path: &Path, format: Format) -> Result<Vec<PathBuf>, ExportError> {
     if flat.sheets.is_empty() {
         return Err(ExportError::NothingToCut);
+    }
+    if let Some(problem) = oversized(flat) {
+        return Err(ExportError::Oversized(problem));
     }
     let mut written = Vec::new();
     for (i, sheet) in flat.sheets.iter().enumerate() {

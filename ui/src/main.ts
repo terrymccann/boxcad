@@ -1,7 +1,7 @@
 import "@fontsource-variable/inter";
 import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { askAboutChanges, chooseFileForFitTest, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
+import { askAboutChanges, askToMakeRoom, chooseFileForFitTest, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
 import { BoxToolCard } from "./box-tool-card";
 import { DividerToolCard } from "./divider-tool-card";
 import { FlatCard } from "./flat-card";
@@ -304,6 +304,11 @@ const files = {
       openLicense();
       return;
     }
+    // A part too big for its sheet stops the export before a file is asked for.
+    if (current?.export_stop) {
+      if (await askToMakeRoom(current.export_stop)) openMaterial();
+      return;
+    }
     const path = current && (await chooseFileToExport(current.name, format));
     if (!path || !current) return;
     show(await api.export(path, format));
@@ -311,6 +316,26 @@ const files = {
     confirmDone(sheets > 1 ? `Exported ${sheets} files, one per sheet` : "Exported, ready to cut");
   },
 };
+
+/** Show the material card or put it away. Settings cards share one place, so opening it puts the others away. */
+function setMaterialOpen(open: boolean) {
+  if (open) {
+    select(null);
+    licenseCard.setOpen(false);
+    panelToolCard.setOpen(false);
+    boxToolCard.setOpen(false);
+    moveCard.setOpen(false);
+    wallsToolCard.setOpen(false);
+    dividerToolCard.setOpen(false);
+    pickJoint(null);
+  }
+  materialCard.setOpen(open);
+  pills.setMaterialOpen(materialCard.open);
+}
+
+function openMaterial() {
+  setMaterialOpen(true);
+}
 
 function mayExport(snapshot: Snapshot): boolean {
   const license = snapshot.license;
@@ -356,22 +381,7 @@ const pills = new Pills(workspace, {
   exportAs: (format) => file(() => files.exportAs(format))(),
   undo: () => void change(api.undo()),
   redo: () => void change(api.redo()),
-  toggleMaterial: () => {
-    const open = !materialCard.open;
-    // One settings card at a time: opening the material puts the panel away.
-    if (open) {
-      select(null);
-      licenseCard.setOpen(false);
-      panelToolCard.setOpen(false);
-      boxToolCard.setOpen(false);
-      moveCard.setOpen(false);
-      wallsToolCard.setOpen(false);
-      dividerToolCard.setOpen(false);
-      pickJoint(null);
-    }
-    materialCard.setOpen(open);
-    pills.setMaterialOpen(materialCard.open);
-  },
+  toggleMaterial: () => setMaterialOpen(!materialCard.open),
 });
 // ---- Updates -----------------------------------------------------------------
 

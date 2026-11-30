@@ -31,6 +31,18 @@ export async function chooseFileToExport(name: string, format: "svg" | "lbrn2"):
   return save({ title: "Export for cutting", defaultPath: `${name}.${format}`, filters: [EXPORT_FILES[format]] });
 }
 
+/**
+ * Say why export stopped on a part too big for its sheet, and offer the way
+ * to make room for it. True if the user wants the material card.
+ */
+export async function askToMakeRoom(problem: string): Promise<boolean> {
+  const text = `${problem}.\n\nA part is never cut down to fit.`;
+  if (!inApp) return window.confirm(`${text} Open the material card?`);
+  const buttons = { ok: "Open material card", cancel: "Cancel" };
+  const answer = await message(text, { title: "A part is too big to cut", kind: "warning", buttons });
+  return answer === buttons.ok;
+}
+
 /** Ask where to write a fit test strip. Null if the user backs out. */
 export async function chooseFileForFitTest(material: string, format: "svg" | "lbrn2"): Promise<string | null> {
   const name = `${material} fit test`;
