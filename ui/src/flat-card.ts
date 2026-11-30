@@ -135,8 +135,11 @@ function drawSheet(sheet: FlatSheet, index: number, total: number, units: Units)
   const caption = document.createElement("figcaption");
   const size = `${formatLength(sheet.width, units, false)} × ${formatLength(sheet.length, units)}`;
   const which = total > 1 ? `Sheet ${index + 1} of ${total}: ` : "";
-  // The size is the material's sheet, not the laser's bed, and says so.
-  caption.textContent = `${which}${sheet.material} sheet, ${size}`;
+  // Says whose size it is: the material's sheet, or the part of one the laser's bed reaches.
+  const stock = `${formatLength(sheet.stock.width, units, false)} × ${formatLength(sheet.stock.length, units)}`;
+  caption.textContent = sheet.bed_limited
+    ? `${which}${sheet.material}, ${size}: what the laser bed reaches of a ${stock} sheet`
+    : `${which}${sheet.material} sheet, ${size}`;
   figure.append(svg, caption);
   return figure;
 }

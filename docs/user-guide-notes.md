@@ -210,6 +210,26 @@ Either row can be left at "Not tried"; only the rows chosen are applied. If
 the kerf row is left out, the bottom row is worked out with the kerf already
 typed. Cut a new strip after changing the thickness, and for each material.
 
+## The laser bed
+
+The laser's bed size is a setting of the machine, not of a design or a
+material. It is in the material card under Laser bed, and it is kept on this
+computer for every design. It is not saved in the project and is not an undo
+step.
+
+Type the bed's width and length. Parts are then laid out on the smaller of the
+bed and each material's sheet: a 600 × 400 mm sheet on a 300 × 200 mm bed is
+laid out, and exported, as 300 × 200 mm areas, as many as the parts need. Flat
+parts says so under each one. A bed larger than the sheet changes nothing.
+
+The bed can be typed either way round. If turning the sheet a quarter turn on
+the bed reaches more of it, the layout assumes it is turned.
+
+A part too large for the area is shown on its own with a warning, and is never
+cut down to fit. No limit goes back to laying parts out on whole sheets.
+
+A project opened on another computer is laid out for that computer's laser.
+
 ## The materials library
 
 The library is a list of materials kept on this computer, for any design to

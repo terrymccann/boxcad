@@ -142,6 +142,10 @@ enum Command {
         project: PathBuf,
         /// Where to write, ending in .svg or .lbrn2
         output: PathBuf,
+        /// The laser bed's width and length in mm, as WIDTHxLENGTH. Parts are
+        /// laid out on the smaller of this and each sheet
+        #[arg(long)]
+        bed: Option<String>,
     },
     /// Serve a design to the interface running in a web browser, for working on
     /// the interface without the app. Listens on this computer only.
@@ -186,7 +190,7 @@ fn main() -> ExitCode {
         Command::Info { path } => info(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
         Command::License(command) => license(command),
-        Command::Export { project, output } => export(&project, &output),
+        Command::Export { project, output, bed } => export(&project, &output, bed.as_deref()),
         Command::FitTest { output, thickness } => fit_test(&output, thickness),
     };
     match result {
@@ -361,10 +365,17 @@ fn serve(port: u16, first_run: Option<String>, public_key: Option<String>) -> Ou
     Ok(())
 }
 
-fn export(project: &Path, output: &Path) -> Outcome {
+fn export(project: &Path, output: &Path, bed: Option<&str>) -> Outcome {
     use boxcad_core::export::{Format, write};
     let format = Format::of(output).ok_or("the output must end in .svg or .lbrn2")?;
-    let flat = boxcad_core::flat::flat(&file::load(project)?);
+    let mut machine = boxcad_core::machine::Machine::in_memory();
+    if let Some(bed) = bed {
+        let sides = bed.split_once(['x', 'X', '×']).and_then(|(w, l)| Some((w.trim().parse().ok()?, l.trim().parse().ok()?)));
+        let (width, length) = sides.ok_or("the bed must be given as WIDTHxLENGTH in mm, such as 400x300")?;
+        machine.set_bed(Some(boxcad_core::SheetSize { width, length }))?;
+    }
+    let document = file::load(project)?;
+    let flat = boxcad_core::flat::flat_of(&document, &boxcad_core::joints::build(&document), machine.bed());
     for warning in &flat.warnings {
         eprintln!("warning: {warning}");
     }

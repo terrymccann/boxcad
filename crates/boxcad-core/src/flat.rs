@@ -3,7 +3,7 @@
 
 use crate::id::PanelId;
 use crate::joints::{Built, build};
-use crate::model::Document;
+use crate::model::{Document, SheetSize};
 use crate::offset::{Region, compensate_kerf};
 use serde::Serialize;
 
@@ -26,8 +26,14 @@ pub struct FlatSheet {
     pub thickness: f64,
     /// The kerf the cut paths have been adjusted for.
     pub kerf: f64,
+    /// The area the parts are laid out on: the sheet, or as much of it as the
+    /// laser's bed reaches.
     pub width: f64,
     pub length: f64,
+    /// The size of the material's own sheets.
+    pub stock: SheetSize,
+    /// Whether the laser's bed, being smaller than the sheet, set the area.
+    pub bed_limited: bool,
     pub parts: Vec<FlatPart>,
 }
 
@@ -54,13 +60,14 @@ struct Loose {
     extent: [f64; 2],
 }
 
-/// Lay out everything a design needs cut.
+/// Lay out everything a design needs cut, on a laser whose bed sets no limit.
 pub fn flat(document: &Document) -> Flat {
-    flat_of(document, &build(document))
+    flat_of(document, &build(document), None)
 }
 
-/// Lay out a design whose joints have already been worked out.
-pub fn flat_of(document: &Document, built: &Built) -> Flat {
+/// Lay out a design whose joints have already been worked out, for a laser
+/// with this bed. Parts are laid out on the smaller of the sheet and the bed.
+pub fn flat_of(document: &Document, built: &Built, bed: Option<SheetSize>) -> Flat {
     let mut sheets = Vec::new();
     // Panels too narrow to joint are named together, once; any other joint
     // that could not be made as asked is named with its reason.
@@ -106,13 +113,16 @@ pub fn flat_of(document: &Document, built: &Built) -> Flat {
             });
         }
 
-        let (width, length) = (material.sheet.width, material.sheet.length);
+        let (area, bed_limited) = crate::machine::reach(material.sheet, bed);
+        let (width, length) = (area.width, area.length);
         let sheet = |parts| FlatSheet {
             material: material.name.clone(),
             thickness: material.thickness,
             kerf: material.kerf,
             width,
             length,
+            stock: material.sheet,
+            bed_limited,
             parts,
         };
 
@@ -126,10 +136,14 @@ pub fn flat_of(document: &Document, built: &Built) -> Flat {
             if w + 2.0 * SPACING > width || h + 2.0 * SPACING > length {
                 // Too big for the sheet. It is never cut down to fit: it gets a
                 // sheet to itself and a warning, and the choice stays the user's.
-                warnings.push(format!(
-                    "{} is larger than the {} × {} mm sheet of {}",
-                    part.name, width, length, material.name
-                ));
+                warnings.push(if bed_limited {
+                    format!(
+                        "{} is larger than the {} × {} mm the laser's bed reaches on a sheet of {}",
+                        part.name, width, length, material.name
+                    )
+                } else {
+                    format!("{} is larger than the {} × {} mm sheet of {}", part.name, width, length, material.name)
+                });
                 too_big.push(sheet(vec![place(part, [SPACING, SPACING], true)]));
                 continue;
             }

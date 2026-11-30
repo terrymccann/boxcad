@@ -416,6 +416,7 @@ const materialCard = new MaterialCard(workspace, {
   },
   addFromLibrary: (name) => change(api.addMaterialFromLibrary(name)),
   removeFromLibrary: (name) => change(api.removeMaterialFromLibrary(name)),
+  setBed: (bed) => change(bed ? api.setBed(bed.width, bed.length) : api.clearBed()),
   setNumbers: (id, thickness, kerf) => change(api.setMaterialNumbers(id, thickness, kerf)),
   setFits: (id, press, snug, loose) => change(api.setMaterialFits(id, press, snug, loose)),
   saveFitTest: async (id, name, format) => {

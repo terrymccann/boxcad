@@ -137,8 +137,13 @@ export interface FlatSheet {
   material: string;
   thickness: number;
   kerf: number;
+  /** The area the parts are laid out on: the sheet, or as much of it as the laser's bed reaches. */
   width: number;
   length: number;
+  /** The size of the material's own sheets. */
+  stock: { width: number; length: number };
+  /** Whether the laser's bed, being smaller than the sheet, set the area. */
+  bed_limited: boolean;
   parts: FlatPart[];
 }
 
@@ -182,6 +187,8 @@ export interface Snapshot {
   license: LicenseStanding;
   /** The materials kept on this machine, for any design to copy. */
   library: LibraryEntry[];
+  /** The area this machine's laser can cut, in millimeters, if the user has said. */
+  bed: { width: number; length: number } | null;
 }
 
 /** False when the interface is open in a plain browser instead of the app. */
@@ -237,6 +244,10 @@ export const api = {
   /** Copy a library entry into the design. */
   addMaterialFromLibrary: (name: string) => ask("add_material_from_library", { name }),
   removeMaterialFromLibrary: (name: string) => ask("remove_material_from_library", { name }),
+  /** The area this machine's laser can cut, in millimeters. Kept on this machine, for every design. */
+  setBed: (width: number, length: number) => ask("set_bed", { width, length }),
+  /** The laser's bed sets no limit: parts are laid out on whole sheets. */
+  clearBed: () => ask("clear_bed"),
   /** The extra room cut into a material's slots and notches, in millimeters. */
   setMaterialClearance: (id: number, clearance: number) => ask("set_material_clearance", { id, clearance }),
   /**
