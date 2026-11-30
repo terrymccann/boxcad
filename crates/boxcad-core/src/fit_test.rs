@@ -151,6 +151,8 @@ pub fn sheet(material: &Material) -> FlatSheet {
         kerf: 0.0,
         width: strip.size[0],
         length: strip.size[1],
+        stock: material.sheet,
+        bed_limited: false,
         parts: vec![
             FlatPart { panel: PanelId(1), name: "Fit test strip".into(), size: strip_size, cuts, oversized: false },
             FlatPart { panel: PanelId(2), name: "Fit test key".into(), size: key_size, cuts: vec![strip.key], oversized: false },

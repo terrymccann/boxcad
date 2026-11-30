@@ -3,7 +3,7 @@
 
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::id::MaterialId;
-use crate::model::{Document, Material};
+use crate::model::{Document, Material, SheetSize};
 use std::path::{Path, PathBuf};
 
 /// One entry in the undo or redo list.
@@ -35,6 +35,10 @@ pub struct History {
     /// The material new panels are drawn in, if one has been picked. It is
     /// how the design is being worked on, not part of it: it is not saved.
     drawing_in: Option<MaterialId>,
+    /// The area the laser can cut, if the app knows. It belongs to the
+    /// machine, not the design: it is here so that the flat parts are laid
+    /// out for it, and it is never saved with the project.
+    bed: Option<SheetSize>,
 }
 
 impl History {
@@ -51,7 +55,18 @@ impl History {
             stroke: None,
             file: None,
             drawing_in: None,
+            bed: None,
         }
+    }
+
+    /// The laser bed the flat parts are laid out for, if one is set.
+    pub fn bed(&self) -> Option<SheetSize> {
+        self.bed
+    }
+
+    /// Lay the flat parts out for a laser with this bed, or with `None` for one that sets no limit.
+    pub fn set_bed(&mut self, bed: Option<SheetSize>) {
+        self.bed = bed;
     }
 
     /// The material new panels are drawn in: the one picked, or the first.

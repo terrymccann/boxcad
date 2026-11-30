@@ -33,6 +33,8 @@ export interface MaterialActions {
   /** Copy a library entry into the design. */
   addFromLibrary(name: string): Promise<void>;
   removeFromLibrary(name: string): Promise<void>;
+  /** The area the laser can cut, in millimeters, or null for no limit. Rejects with the reason if refused. */
+  setBed(bed: { width: number; length: number } | null): Promise<void>;
   setUnits(units: Units): Promise<void>;
   closed(): void;
 }
@@ -53,6 +55,11 @@ export class MaterialCard {
   private kerfRow = selectField("Top row");
   private thicknessRow = selectField("Bottom row");
   private strip: FitStrip | null = null;
+  private machine = document.createElement("details");
+  private machineTitle = document.createElement("summary");
+  private bedWidth = numberField("Bed width");
+  private bedLength = numberField("Bed length");
+  private bed: { width: number; length: number } | null = null;
   private sheetWidth = numberField("Sheet width");
   private sheetLength = numberField("Sheet length");
   private library = document.createElement("details");
@@ -160,6 +167,22 @@ export class MaterialCard {
     this.fit.append(this.fitTitle, room, this.press.row, this.snug.row, this.loose.row, test, how, this.picture, saves, this.kerfRow.row, this.thicknessRow.row, apply);
     this.fit.addEventListener("toggle", () => this.frame.settle());
 
+    // The laser's bed: a setting of the machine, not of the material shown.
+    this.machine.className = "library";
+    const reach = document.createElement("p");
+    reach.className = "card-caption";
+    reach.textContent =
+      "The area your laser can cut. Parts are laid out on the smaller of this and each material's sheet. Kept on this computer, for every design.";
+    for (const field of [this.bedWidth, this.bedLength]) {
+      field.input.placeholder = "No limit";
+      onCommit(field.input, () => this.commitBed(), () => this.fill());
+    }
+    const noLimit = cardButton("No limit");
+    noLimit.setAttribute("aria-label", "Lay parts out on whole sheets, whatever the laser bed's size");
+    noLimit.addEventListener("click", () => void this.frame.run(() => this.actions.setBed(null)));
+    this.machine.append(this.machineTitle, reach, this.bedWidth.row, this.bedLength.row, noLimit);
+    this.machine.addEventListener("toggle", () => this.frame.settle());
+
     // The library: materials kept on this machine, for any design to copy.
     this.library.className = "library";
     const caption = document.createElement("p");
@@ -182,6 +205,7 @@ export class MaterialCard {
       this.sheetLength.row,
       pair,
       this.fit,
+      this.machine,
       this.library,
       unitsRow,
     );
@@ -201,6 +225,7 @@ export class MaterialCard {
     this.materials = snapshot.materials;
     this.material = snapshot.materials.find((m) => m.id === snapshot.drawing_material) ?? snapshot.materials[0] ?? null;
     this.shelf = snapshot.library;
+    this.bed = snapshot.bed;
     // A different material, or a new thickness, means a different strip: old picks no longer apply.
     const strip = snapshot.fit_strip;
     if (JSON.stringify(strip) !== JSON.stringify(this.strip)) {
@@ -238,7 +263,13 @@ export class MaterialCard {
     this.drawStrip();
     this.sheetWidth.input.value = formatLength(material.sheet.width, this.units, false);
     this.sheetLength.input.value = formatLength(material.sheet.length, this.units, false);
-    for (const field of [this.thickness, this.kerf, this.press, this.snug, this.loose, this.sheetWidth, this.sheetLength]) {
+    const size = (side: number) => formatLength(side, this.units, false);
+    this.bedWidth.input.value = this.bed ? size(this.bed.width) : "";
+    this.bedLength.input.value = this.bed ? size(this.bed.length) : "";
+    this.machineTitle.textContent = this.bed
+      ? `Laser bed: ${size(this.bed.width)} × ${formatLength(this.bed.length, this.units)}`
+      : "Laser bed: no limit";
+    for (const field of [this.thickness, this.kerf, this.press, this.snug, this.loose, this.sheetWidth, this.sheetLength, this.bedWidth, this.bedLength]) {
       field.unit.textContent = this.units;
     }
     for (const [units, button] of this.unitButtons) {
@@ -324,6 +355,23 @@ export class MaterialCard {
       return;
     }
     this.withMaterial((m) => this.actions.setFits(m.id, press, snug, loose));
+  }
+
+  /** Send the typed bed size to the core, once both sides are typed. */
+  private commitBed() {
+    const [typedWidth, typedLength] = [this.bedWidth.input.value.trim(), this.bedLength.input.value.trim()];
+    // One side typed and the other still empty: wait for the other.
+    if (!typedWidth || !typedLength) {
+      this.frame.fail(null);
+      return;
+    }
+    const width = parseLength(typedWidth, this.units);
+    const length = parseLength(typedLength, this.units);
+    if (width === null || length === null) {
+      this.frame.fail(`${width === null ? "Bed width" : "Bed length"} must be a number`);
+      return;
+    }
+    void this.frame.run(() => this.actions.setBed({ width, length }));
   }
 
   /** List each row's slots to choose from, with nothing chosen. */

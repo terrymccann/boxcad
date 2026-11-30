@@ -19,6 +19,7 @@ pub mod history;
 pub mod id;
 pub mod joints;
 pub mod library;
+pub mod machine;
 pub mod license;
 pub mod model;
 pub mod offset;

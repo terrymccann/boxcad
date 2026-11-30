@@ -5,10 +5,11 @@
 use crate::boxes::{BoxError, BoxShape, FloorFit};
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::export::Format;
-use crate::flat::{Flat, flat, flat_of};
+use crate::flat::{Flat, flat_of};
 use crate::history::History;
 use crate::id::{EntityId, JointId, MaterialId, PanelId, SketchId};
 use crate::library::{LibraryEntry, MaterialLibrary};
+use crate::machine::Machine;
 use crate::license::{Date, LicenseStore, Standing};
 use crate::attach::{attachment_of, floor_for_wall, floor_redrawn, outward, room_between, side_of_attachment, span_of};
 use crate::id::AttachmentId;
@@ -242,6 +243,12 @@ pub enum Request {
     /// Copy a library entry into the design. New panels are then drawn in it.
     AddMaterialFromLibrary { name: String },
     RemoveMaterialFromLibrary { name: String },
+    /// The area this machine's laser can cut, in millimeters. Parts are laid
+    /// out on the smaller of this and each material's sheet. It is saved on
+    /// this machine, not in the project, and is not an undo step.
+    SetBed { width: f64, length: f64 },
+    /// The laser's bed sets no limit: parts are laid out on whole sheets.
+    ClearBed,
     /// Remove several panels as one undo step.
     DeletePanels { ids: Vec<PanelId> },
     RenamePanel { id: PanelId, name: String },
@@ -284,6 +291,7 @@ pub struct App {
     design: History,
     license: LicenseStore,
     library: MaterialLibrary,
+    machine: Machine,
     today: fn() -> Date,
     released: Date,
 }
@@ -297,6 +305,8 @@ pub struct AppSnapshot {
     pub license: Standing,
     /// The materials kept on this machine, for any design to copy.
     pub library: Vec<LibraryEntry>,
+    /// The area this machine's laser can cut, if the user has said.
+    pub bed: Option<SheetSize>,
 }
 
 impl App {
@@ -307,18 +317,25 @@ impl App {
         let license = LicenseStore::open(folder.as_deref(), crate::license::PUBLIC_KEYS, Date::today());
         let mut app = App::with(license, Date::today, crate::license::release_date());
         app.library = MaterialLibrary::open(folder.as_deref());
-        app
+        app.with_machine(Machine::open(folder.as_deref()))
     }
 
     /// Start with a given license record, clock and release date, and a
     /// materials library that is not saved anywhere.
     pub fn with(license: LicenseStore, today: fn() -> Date, released: Date) -> Self {
-        App { design: new_design(), license, library: MaterialLibrary::in_memory(), today, released }
+        App { design: new_design(), license, library: MaterialLibrary::in_memory(), machine: Machine::in_memory(), today, released }
     }
 
     /// Use this materials library in place of the one the app started with.
     pub fn with_library(mut self, library: MaterialLibrary) -> Self {
         self.library = library;
+        self
+    }
+
+    /// Use these machine settings in place of the ones the app started with.
+    pub fn with_machine(mut self, machine: Machine) -> Self {
+        self.design.set_bed(machine.bed());
+        self.machine = machine;
         self
     }
 
@@ -328,7 +345,7 @@ impl App {
 
     /// A design's snapshot with what the app itself knows.
     fn around(&self, design: Snapshot) -> AppSnapshot {
-        AppSnapshot { design, license: self.standing(), library: self.library.entries().to_vec() }
+        AppSnapshot { design, license: self.standing(), library: self.library.entries().to_vec(), bed: self.machine.bed() }
     }
 
     fn standing(&self) -> Standing {
@@ -352,12 +369,26 @@ impl App {
                 self.design.add_material(&entry).map_err(|problem| problem.to_string())?;
             }
             Request::RemoveMaterialFromLibrary { name } => self.library.remove(&name)?,
+            Request::SetBed { width, length } => {
+                self.machine.set_bed(Some(SheetSize { width, length }))?;
+                self.design.set_bed(self.machine.bed());
+            }
+            Request::ClearBed => {
+                self.machine.set_bed(None)?;
+                self.design.set_bed(None);
+            }
             Request::Export { .. } | Request::ExportFitTest { .. } if !self.standing().may_export() => {
                 return Err("The trial has ended. Enter a license to export".to_owned());
             }
             design_request => {
                 // The design's own answer may carry what a move snapped to.
-                let design = self.design.request(design_request)?;
+                let answer = self.design.request(design_request);
+                // A design just opened or started anew is laid out for this machine too.
+                if self.design.bed() != self.machine.bed() {
+                    self.design.set_bed(self.machine.bed());
+                    return answer.map(|_| self.snapshot());
+                }
+                let design = answer?;
                 return Ok(self.around(design));
             }
         }
@@ -428,7 +459,7 @@ impl History {
                 Err(problem) => Err(file_error("open", &path, problem)),
             },
             Request::Save { path } => self.save_to(&path).map_err(|problem| file_error("save", &path, problem)),
-            Request::Export { path, format } => crate::export::write(&flat(self.document()), &path, format)
+            Request::Export { path, format } => crate::export::write(&self.flat(), &path, format)
                 .map(|_| ())
                 .map_err(|problem| export_error(&path, problem)),
             Request::Undo => {
@@ -521,7 +552,9 @@ impl History {
             | Request::RemoveLicense
             | Request::SaveMaterialToLibrary { .. }
             | Request::AddMaterialFromLibrary { .. }
-            | Request::RemoveMaterialFromLibrary { .. } => Err(SessionError::NotADesignRequest),
+            | Request::RemoveMaterialFromLibrary { .. }
+            | Request::SetBed { .. }
+            | Request::ClearBed => Err(SessionError::NotADesignRequest),
             Request::EndStroke => {
                 self.end_stroke();
                 Ok(())
@@ -549,7 +582,7 @@ impl History {
             drawing_material: self.drawing_material().map(|m| m.id),
             scene: scene_of(document, &built),
             fit_strip: self.drawing_material().map(|m| crate::fit_test::strip(m.thickness)),
-            flat: flat_of(document, &built),
+            flat: flat_of(document, &built, self.bed()),
             snaps: Vec::new(),
         }
     }
@@ -570,6 +603,11 @@ impl History {
         let changed = Material { thickness, kerf, ..current.clone() };
         // A new thickness moves every wall that stands on a floor of this material.
         self.commit(label, None, Edit::Replace(Item::Material(changed)))
+    }
+
+    /// Everything to cut, laid out for the laser's bed.
+    pub fn flat(&self) -> Flat {
+        flat_of(self.document(), &crate::joints::build(self.document()), self.bed())
     }
 
     /// A name no material in the design has yet: `base` itself, or `base`
@@ -3051,6 +3089,66 @@ mod tests {
         let mut ended = app_first_run_on("2026-10-01", &seller);
         let refusal = ended.request(Request::ExportFitTest { id: birch, path: temp("no.svg"), format: Format::Svg }).unwrap_err();
         assert_eq!(refusal, "The trial has ended. Enter a license to export");
+    }
+
+    #[test]
+    fn parts_are_laid_out_on_the_smaller_of_the_sheet_and_the_laser_bed() {
+        let seller = crate::license::testing::Seller::new();
+        let mut app = app_first_run_on("2026-12-01", &seller);
+        // A 200 × 120 × 60 box in the starting 600 × 400 sheet: five parts on one sheet.
+        app.request(Request::AddBox { a: [0.0, 0.0], b: [200.0, 120.0], height: 60.0, floor: Default::default(), raised: 0.0 }).unwrap();
+        let s = app.request(Request::EndStroke).unwrap();
+        assert_eq!(s.bed, None);
+        assert_eq!((s.design.flat.sheets.len(), s.design.flat.sheets[0].bed_limited), (1, false));
+        let undo = s.design.undo.clone();
+
+        // A 300 × 200 bed reaches that much of each sheet, so the parts spread over more of them.
+        let s = app.request(Request::SetBed { width: 300.0, length: 200.0 }).unwrap();
+        assert_eq!(s.bed, Some(SheetSize { width: 300.0, length: 200.0 }));
+        let sheets = &s.design.flat.sheets;
+        assert!(sheets.len() > 1);
+        assert!(sheets.iter().all(|sheet| (sheet.width, sheet.length, sheet.bed_limited) == (300.0, 200.0, true)));
+        assert!(sheets.iter().all(|sheet| sheet.stock == SheetSize { width: 600.0, length: 400.0 }));
+        assert_eq!(sheets.iter().map(|sheet| sheet.parts.len()).sum::<usize>(), 5);
+        for part in sheets.iter().flat_map(|sheet| &sheet.parts) {
+            assert!(!part.oversized);
+            assert!(part.cuts.iter().flatten().all(|p| p[0] <= 300.0 && p[1] <= 200.0), "{} stays on the bed", part.name);
+        }
+        assert!(s.design.flat.warnings.is_empty());
+        // The bed belongs to the machine: setting it is not a change to the design.
+        assert_eq!((s.design.undo.clone(), s.design.modified), (undo, true));
+
+        // What is exported is what the bed reaches.
+        let path = temp("bed.svg");
+        app.request(export_to(&path)).unwrap();
+        let first = std::fs::read_to_string(path.with_file_name("bed-1.svg")).unwrap();
+        assert!(first.contains("width=\"300mm\"") && first.contains("height=\"200mm\""), "{}", &first[..200]);
+        for n in 1..=sheets.len() {
+            std::fs::remove_file(path.with_file_name(format!("bed-{n}.svg"))).unwrap();
+        }
+
+        // A part too big for the bed is named, and never cut down to fit.
+        let s = app.request(Request::SetBed { width: 150.0, length: 150.0 }).unwrap();
+        assert!(s.design.flat.sheets.iter().flat_map(|sheet| &sheet.parts).any(|part| part.oversized));
+        assert!(
+            s.design.flat.warnings.contains(&"Floor is larger than the 150 × 150 mm the laser's bed reaches on a sheet of Birch ply".to_owned()),
+            "{:?}",
+            s.design.flat.warnings
+        );
+
+        // A new design is laid out for the same laser; a bad size is refused and changes nothing.
+        app.request(Request::SetBed { width: 300.0, length: 200.0 }).unwrap();
+        app.request(Request::New).unwrap();
+        app.request(Request::AddPanel { a: [0.0, 0.0], b: [100.0, 80.0], plane: Plane::ground() }).unwrap();
+        let s = app.request(Request::EndStroke).unwrap();
+        assert_eq!((s.design.flat.sheets[0].width, s.design.flat.sheets[0].bed_limited), (300.0, true));
+        assert_eq!(
+            app.request(Request::SetBed { width: -1.0, length: 200.0 }).unwrap_err(),
+            "Bed width must be more than 0 and at most 10000 mm"
+        );
+        let s = app.request(Request::ClearBed).unwrap();
+        assert_eq!((s.bed, s.design.flat.sheets[0].width, s.design.flat.sheets[0].bed_limited), (None, 600.0, false));
+        assert_eq!(serde_json::to_value(&s).unwrap()["bed"], serde_json::Value::Null);
     }
 
     fn export_to(path: &std::path::Path) -> Request {
