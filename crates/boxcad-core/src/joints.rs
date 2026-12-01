@@ -12,8 +12,8 @@
 
 use crate::id::{EntityId, PanelId};
 use crate::model::{Document, FEWEST_FINGERS, Fit, JointKind, ThicknessSide};
-use crate::outline::{Outline, outline};
-use crate::rect::{Rect, Side, rect_of, side_of};
+use crate::outline::{Outline, outline, traced};
+use crate::rect::{Rect, Side, rect_of};
 use serde::Serialize;
 
 /// Lengths closer than this, in millimeters, count as equal.
@@ -120,12 +120,39 @@ pub struct Solid {
     pub thickness: f64,
 }
 
-/// A rectangular panel squared up with the world's axes: the space it fills
-/// and how its own x and y run.
-struct Slab {
+/// One straight side of a panel's outline that a joint can be cut into: a
+/// drawn line squared up with the panel's own x and y.
+#[derive(Debug, Clone, Copy)]
+struct Edge {
+    id: EntityId,
+    /// Which way it faces. On a rectangle this is which side it is; on any
+    /// other outline several edges may face the same way.
+    side: Side,
+}
+
+/// The panel's own axis a side runs along: 0 for its x, 1 for its y.
+fn runs_along(side: Side) -> usize {
+    match side {
+        Side::MinY | Side::MaxY => 0,
+        Side::MinX | Side::MaxX => 1,
+    }
+}
+
+/// A panel squared up with the world's axes, whatever its outline: the space
+/// it fills, how its own x and y run, and the sides joints can be cut into.
+struct Part {
     id: PanelId,
     name: String,
-    rect: Rect,
+    /// The corners of its outline as drawn, counter-clockwise from the lowest,
+    /// in its own x and y. A curve is a run of short straight stretches.
+    corners: Vec<[f64; 2]>,
+    /// For each corner, the edge that runs from it to the next, if that
+    /// stretch is one a joint can be cut into.
+    edges: Vec<Option<Edge>>,
+    /// The holes drawn in it, each clockwise.
+    holes: Vec<Vec<[f64; 2]>>,
+    /// The rectangle its outline fits in.
+    extent: Rect,
     thickness: f64,
     /// The room its material gives a press, a snug and a loose joint.
     clearances: [f64; 3],
@@ -136,15 +163,13 @@ struct Slab {
     /// The world axis, and the direction along it, of its own x and of its own y.
     axes: [(usize, f64); 2],
     origin: [f64; 3],
-    /// Its four sides' edges.
-    edges: Vec<(Side, EntityId)>,
-    /// What its joints cut into each side.
+    /// What its joints cut into each edge.
     features: Vec<Feature>,
     /// The slots its joints cut through its face, in its own x and y.
     slots: Vec<Rect>,
 }
 
-impl Slab {
+impl Part {
     /// The extra room cut into this panel's slots and notches for a joint with this fit.
     fn clearance(&self, fit: Fit) -> f64 {
         self.clearances[fit as usize]
@@ -153,24 +178,111 @@ impl Slab {
     /// A panel narrower than twice its thickness cannot hold a tab one
     /// thickness deep and have anything left, so it is not jointed.
     fn too_narrow(&self) -> bool {
-        self.rect.width().min(self.rect.length()) < 2.0 * self.thickness - TOLERANCE
+        self.extent.width().min(self.extent.length()) < 2.0 * self.thickness - TOLERANCE
     }
-}
 
-impl Slab {
     /// Whether a tab would stand in, or within a thickness of, a slot already
-    /// cut into the same side.
+    /// cut into the same edge.
     fn slotted_near(&self, tab: &Feature) -> bool {
         let margin = self.thickness;
-        self.features.iter().any(|f| f.side == tab.side && f.out < 0.0 && f.from - margin < tab.to && tab.from < f.to + margin)
+        self.features.iter().any(|f| f.edge == tab.edge && f.out < 0.0 && f.from - margin < tab.to && tab.from < f.to + margin)
+    }
+
+    /// Which way an edge faces. Only asked of edges a joint can be cut into.
+    fn side(&self, edge: usize) -> Side {
+        self.edges[edge].expect("features are only cut into straight edges").side
+    }
+
+    /// Where an edge starts and ends along the axis it runs on, lowest first.
+    fn reach(&self, edge: usize) -> (f64, f64) {
+        let axis = runs_along(self.side(edge));
+        let (a, b) = (self.corners[edge][axis], self.corners[(edge + 1) % self.corners.len()][axis]);
+        (a.min(b), a.max(b))
+    }
+
+    /// Where an edge lies on the axis it faces along: the x or y all of it shares.
+    fn level(&self, edge: usize) -> f64 {
+        self.corners[edge][1 - runs_along(self.side(edge))]
+    }
+
+    /// A place on one of the panel's own axes, as a place on the world axis it runs along.
+    fn world(&self, own: usize, value: f64) -> f64 {
+        self.origin[self.axes[own].0] + self.axes[own].1 * value
+    }
+
+    /// Which of the panel's own axes runs along a world axis.
+    fn own_axis(&self, world: usize) -> usize {
+        if self.axes[0].0 == world { 0 } else { 1 }
+    }
+
+    /// The stretches of `from..to` along one world axis where a band of the
+    /// panel's face, `low..high` wide on the other, is all material: where
+    /// another panel that thick can land on this one. Each stretch comes with
+    /// the edge of this panel the band lies flush along, if it does: the high
+    /// one if it is flush along both.
+    fn lands(&self, along: usize, from: f64, to: f64, across: usize, low: f64, high: f64) -> Vec<(f64, f64, Option<usize>)> {
+        let (iu, iv) = (self.own_axis(along), self.own_axis(across));
+        let n = self.corners.len();
+        let points: Vec<[f64; 2]> = self.corners.iter().map(|c| [self.world(iu, c[iu]), self.world(iv, c[iv])]).collect();
+        let side = |i: usize| (points[i], points[(i + 1) % n]);
+        // Where anything about the outline can change: at its corners, and
+        // where it passes through either edge of the band.
+        let mut stops = vec![from, to];
+        for i in 0..n {
+            let (a, b) = side(i);
+            stops.push(a[0]);
+            for v in [low, high] {
+                if (a[1] - v) * (b[1] - v) < 0.0 {
+                    stops.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+                }
+            }
+        }
+        stops.retain(|&u| u >= from && u <= to);
+        stops.sort_by(f64::total_cmp);
+        let mut found: Vec<(f64, f64, Option<usize>)> = Vec::new();
+        for pair in stops.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            if end - start <= TOLERANCE {
+                continue;
+            }
+            let u = (start + end) / 2.0;
+            // The outline's height where each of its sides passes this place.
+            let passing = (0..n).filter_map(|i| {
+                let (a, b) = side(i);
+                ((a[0] > u) != (b[0] > u)).then(|| (i, a[1] + (u - a[0]) / (b[0] - a[0]) * (b[1] - a[1])))
+            });
+            let (mut below_middle, mut cut_into, mut flush_low, mut flush_high) = (0, false, None, None);
+            for (i, v) in passing {
+                if v < (low + high) / 2.0 {
+                    below_middle += 1;
+                }
+                if v > low + TOLERANCE && v < high - TOLERANCE {
+                    cut_into = true;
+                } else if self.edges[i].is_some() && (v - low).abs() <= TOLERANCE {
+                    flush_low = Some(i);
+                } else if self.edges[i].is_some() && (v - high).abs() <= TOLERANCE {
+                    flush_high = Some(i);
+                }
+            }
+            if below_middle % 2 == 0 || cut_into {
+                continue;
+            }
+            let flush = flush_high.or(flush_low);
+            match found.last_mut() {
+                Some(last) if last.1 == start && last.2 == flush => last.1 = end,
+                _ => found.push((start, end, flush)),
+            }
+        }
+        found
     }
 }
 
-/// A tab standing out from one side of a panel, or a notch cut into it.
+/// A tab standing out from one edge of a panel, or a notch cut into it.
 #[derive(Debug, Clone, Copy)]
 struct Feature {
-    side: Side,
-    /// Where it starts and ends along the side, in the panel's own x or y.
+    /// The edge it is on: the corner the edge starts from.
+    edge: usize,
+    /// Where it starts and ends along the edge, in the panel's own x or y.
     from: f64,
     to: f64,
     /// How far it stands out. A notch goes the other way and is negative.
@@ -179,26 +291,27 @@ struct Feature {
 
 /// Work out every joint in a document and the outlines they leave.
 pub fn build(document: &Document) -> Built {
-    let mut slabs: Vec<Option<Slab>> = document.panels.iter().map(|p| slab(document, p.id)).collect();
+    let mut parts: Vec<Option<Part>> = document.panels.iter().map(|p| part(document, p.id)).collect();
     let mut joints = Vec::new();
     let mut too_narrow: Vec<String> = Vec::new();
 
     // Panels that cross are slotted first, so that tabs can keep clear of the slots.
-    for i in 0..slabs.len() {
-        for j in i + 1..slabs.len() {
-            let (Some(a), Some(b)) = (&slabs[i], &slabs[j]) else { continue };
+    for i in 0..parts.len() {
+        for j in i + 1..parts.len() {
+            let (Some(a), Some(b)) = (&parts[i], &parts[j]) else { continue };
             let Some(crossing) = cross(a, b) else { continue };
             // The user's choice names the panel slotted from above first;
             // otherwise the earlier panel is, and the later one drops onto it.
             let chosen = document.joint_between(a.id, b.id);
             let (upper, lower) = if chosen.is_some_and(|c| c.a.panel == b.id) { (j, i) } else { (i, j) };
-            let (above, below) = (slabs[upper].as_ref().expect("checked"), slabs[lower].as_ref().expect("checked"));
+            let (above, below) = (parts[upper].as_ref().expect("checked"), parts[lower].as_ref().expect("checked"));
             let fit = chosen.map_or(Fit::Snug, |c| c.fit);
             let slots = [half_slot(above, below, &crossing, true, fit), half_slot(below, above, &crossing, false, fit)];
+            let edge_of = |part: &Part, slot: &Option<Feature>| slot.and_then(|s| part.edges[s.edge]).map(|e| e.id);
             let mut view = JointView {
                 panels: [above.id, below.id],
                 names: [above.name.clone(), below.name.clone()],
-                edges: [edge_on(above, slots[0].side), edge_on(below, slots[1].side)],
+                edges: [edge_of(above, &slots[0]), edge_of(below, &slots[1])],
                 meeting: Meeting::Cross,
                 kind: Made::Butt,
                 chosen: chosen.is_some(),
@@ -211,102 +324,112 @@ pub fn build(document: &Document) -> Built {
                 fit,
                 problem: None,
             };
-            if clashes(above, &slots[..1]) || clashes(below, &slots[1..]) {
-                view.problem = Some("Another joint already uses part of that edge".into());
-            } else {
-                view.kind = Made::HalfLap;
-                slabs[upper].as_mut().expect("checked").features.push(slots[0]);
-                slabs[lower].as_mut().expect("checked").features.push(slots[1]);
+            match slots {
+                [Some(from_above), Some(from_below)] if crossing.whole => {
+                    if clashes(above, &[from_above]) || clashes(below, &[from_below]) {
+                        view.problem = Some("Another joint already uses part of that edge".into());
+                    } else {
+                        view.kind = Made::HalfLap;
+                        parts[upper].as_mut().expect("checked").features.push(from_above);
+                        parts[lower].as_mut().expect("checked").features.push(from_below);
+                    }
+                }
+                _ => view.problem = Some("One of them does not have a straight edge to slot where they cross".into()),
             }
             joints.push(view);
         }
     }
 
-    for i in 0..slabs.len() {
-        for j in i + 1..slabs.len() {
-            let (Some(a), Some(b)) = (&slabs[i], &slabs[j]) else { continue };
-            // Whichever of the two ends against the other.
-            let found = meet(a, b).map(|m| (i, j, m)).or_else(|| meet(b, a).map(|m| (j, i, m)));
-            let Some((p, q, met)) = found else { continue };
-            let (ending, carrying) = (slabs[p].as_ref().expect("checked"), slabs[q].as_ref().expect("checked"));
-            let chosen = document.joint_between(ending.id, carrying.id);
-            let wanted = chosen.map_or(JointKind::Finger, |j| j.kind);
-            let mut view = JointView {
-                panels: [ending.id, carrying.id],
-                names: [ending.name.clone(), carrying.name.clone()],
-                edges: [edge_on(ending, met.ending_side), met.carrying_side.and_then(|s| edge_on(carrying, s))],
-                meeting: met.meeting,
-                kind: Made::Butt,
-                chosen: chosen.is_some(),
-                line: met.line,
-                length: met.to - met.from,
-                finger_count: 0,
-                finger_width: 0.0,
-                asked_width: chosen.and_then(|j| j.finger_width),
-                asked_count: chosen.and_then(|j| j.finger_count),
-                fit: chosen.map_or(Fit::Snug, |j| j.fit),
-                problem: None,
+    for i in 0..parts.len() {
+        for j in i + 1..parts.len() {
+            let (Some(a), Some(b)) = (&parts[i], &parts[j]) else { continue };
+            // Whichever of the two ends against the other, everywhere it does.
+            let (p, q, meetings) = match meet(a, b) {
+                found if !found.is_empty() => (i, j, found),
+                _ => (j, i, meet(b, a)),
             };
-            if wanted == JointKind::Finger {
-                let thickest = ending.thickness.max(carrying.thickness);
-                let count = match [ending, carrying].into_iter().find(|s| s.too_narrow()) {
-                    Some(narrow) => {
-                        if !too_narrow.contains(&narrow.name) {
-                            too_narrow.push(narrow.name.clone());
-                        }
-                        Err(format!("{} is too narrow to joint: {NARROW_RULE}", narrow.name))
-                    }
-                    None => fingers(view.length, thickest, view.asked_width, view.asked_count),
+            for met in meetings {
+                let (ending, carrying) = (parts[p].as_ref().expect("checked"), parts[q].as_ref().expect("checked"));
+                let chosen = document.joint_between(ending.id, carrying.id);
+                let wanted = chosen.map_or(JointKind::Finger, |j| j.kind);
+                let mut view = JointView {
+                    panels: [ending.id, carrying.id],
+                    names: [ending.name.clone(), carrying.name.clone()],
+                    edges: [ending.edges[met.ending].map(|e| e.id), met.carrying.and_then(|c| carrying.edges[c]).map(|e| e.id)],
+                    meeting: met.meeting,
+                    kind: Made::Butt,
+                    chosen: chosen.is_some(),
+                    line: met.line,
+                    length: met.to - met.from,
+                    finger_count: 0,
+                    finger_width: 0.0,
+                    asked_width: chosen.and_then(|j| j.finger_width),
+                    asked_count: chosen.and_then(|j| j.finger_count),
+                    fit: chosen.map_or(Fit::Snug, |j| j.fit),
+                    problem: None,
                 };
-                match count {
-                    Ok(count) => {
-                        let (mut tabs, mut notches, mut slots) = cut(ending, carrying, &met, count, view.fit);
-                        // A tab that would stand where a half-lap slot opens is left out,
-                        // along with whatever was to receive it.
-                        let in_a_slot: Vec<bool> = tabs.iter().map(|tab| ending.slotted_near(tab)).collect();
-                        let mut keep = in_a_slot.iter().map(|gone| !gone);
-                        tabs.retain(|_| keep.next().unwrap_or(true));
-                        let mut keep = in_a_slot.iter().map(|gone| !gone);
-                        notches.retain(|_| keep.next().unwrap_or(true));
-                        let mut keep = in_a_slot.iter().map(|gone| !gone);
-                        slots.retain(|_| keep.next().unwrap_or(true));
-                        if tabs.is_empty() {
-                            view.problem = Some("Half-lap slots leave no room for tabs along this edge".into());
-                        } else if clashes(ending, &tabs) || clashes(carrying, &notches) {
-                            view.problem = Some("Another joint already uses part of this edge".into());
-                        } else if slots.iter().any(|slot| too_near_an_edge(carrying, slot)) {
-                            view.problem = Some(format!("It is too close to the edge of {} to cut slots", carrying.name));
-                        } else if slots.iter().any(|slot| carrying.slots.iter().any(|old| overlap(slot, old))) {
-                            view.problem = Some(format!("Another joint already has slots there in {}", carrying.name));
-                        } else {
-                            view.kind = if met.meeting == Meeting::Corner { Made::Finger } else { Made::TabSlot };
-                            view.finger_count = count;
-                            view.finger_width = view.length / f64::from(count);
-                            slabs[p].as_mut().expect("checked").features.extend(tabs);
-                            let carrying = slabs[q].as_mut().expect("checked");
-                            carrying.features.extend(notches);
-                            carrying.slots.extend(slots);
+                if wanted == JointKind::Finger {
+                    let thickest = ending.thickness.max(carrying.thickness);
+                    let count = match [ending, carrying].into_iter().find(|s| s.too_narrow()) {
+                        Some(narrow) => {
+                            if !too_narrow.contains(&narrow.name) {
+                                too_narrow.push(narrow.name.clone());
+                            }
+                            Err(format!("{} is too narrow to joint: {NARROW_RULE}", narrow.name))
                         }
+                        None => fingers(view.length, thickest, view.asked_width, view.asked_count),
+                    };
+                    match count {
+                        Ok(count) => {
+                            let (mut tabs, mut notches, mut slots) = cut(ending, carrying, &met, count, view.fit);
+                            // A tab that would stand where a half-lap slot opens is left out,
+                            // along with whatever was to receive it.
+                            let in_a_slot: Vec<bool> = tabs.iter().map(|tab| ending.slotted_near(tab)).collect();
+                            let mut keep = in_a_slot.iter().map(|gone| !gone);
+                            tabs.retain(|_| keep.next().unwrap_or(true));
+                            let mut keep = in_a_slot.iter().map(|gone| !gone);
+                            notches.retain(|_| keep.next().unwrap_or(true));
+                            let mut keep = in_a_slot.iter().map(|gone| !gone);
+                            slots.retain(|_| keep.next().unwrap_or(true));
+                            if tabs.is_empty() {
+                                view.problem = Some("Half-lap slots leave no room for tabs along this edge".into());
+                            } else if clashes(ending, &tabs) || clashes(carrying, &notches) {
+                                view.problem = Some("Another joint already uses part of this edge".into());
+                            } else if slots.iter().any(|slot| too_near_an_edge(carrying, slot)) {
+                                view.problem = Some(format!("It is too close to the edge of {} to cut slots", carrying.name));
+                            } else if slots.iter().any(|slot| carrying.slots.iter().any(|old| overlap(slot, old))) {
+                                view.problem = Some(format!("Another joint already has slots there in {}", carrying.name));
+                            } else {
+                                view.kind = if met.meeting == Meeting::Corner { Made::Finger } else { Made::TabSlot };
+                                view.finger_count = count;
+                                view.finger_width = view.length / f64::from(count);
+                                parts[p].as_mut().expect("checked").features.extend(tabs);
+                                let carrying = parts[q].as_mut().expect("checked");
+                                carrying.features.extend(notches);
+                                carrying.slots.extend(slots);
+                            }
+                        }
+                        Err(problem) => view.problem = Some(problem),
                     }
-                    Err(problem) => view.problem = Some(problem),
                 }
+                joints.push(view);
             }
-            joints.push(view);
         }
     }
 
     let outlines = document
         .panels
         .iter()
-        .zip(&slabs)
-        .map(|(panel, slab)| {
-            let built = match slab {
-                Some(slab) => {
+        .zip(&parts)
+        .map(|(panel, part)| {
+            let built = match part {
+                Some(part) => {
                     // A hole runs clockwise.
                     let hole = |r: &Rect| vec![r.min, [r.min[0], r.max[1]], r.max, [r.max[0], r.min[1]]];
-                    Ok(Outline { outer: shaped(&slab.rect, &slab.features), holes: slab.slots.iter().map(hole).collect() })
+                    Ok(Outline { outer: shaped(part), holes: part.holes.iter().cloned().chain(part.slots.iter().map(hole)).collect() })
                 }
-                // A panel that is not a squared-up rectangle is left as drawn.
+                // A panel that is not squared up with the world's axes, or
+                // whose outline does not close, is left as drawn.
                 None => match document.sketch(panel.sketch) {
                     Some(sketch) => outline(sketch).map_err(|e| e.to_string()),
                     None => Err("its outline is missing".to_owned()),
@@ -352,10 +475,10 @@ struct Met {
     along: usize,
     from: f64,
     to: f64,
-    /// The side of the ending panel that touches the other panel's face.
-    ending_side: Side,
-    /// At a corner, the side of the carrying panel the ending panel is flush with.
-    carrying_side: Option<Side>,
+    /// The edge of the ending panel that touches the other panel's face.
+    ending: usize,
+    /// At a corner, the edge of the carrying panel the ending panel is flush with.
+    carrying: Option<usize>,
     line: [[f64; 3]; 2],
 }
 
@@ -366,17 +489,19 @@ struct Crossing {
     from: f64,
     to: f64,
     line: [[f64; 3]; 2],
+    /// Whether both panels are solid all the way along it.
+    whole: bool,
 }
 
 /// Whether two panels pass right through each other, and where.
-fn cross(p: &Slab, q: &Slab) -> Option<Crossing> {
+fn cross(p: &Part, q: &Part) -> Option<Crossing> {
     if p.normal == q.normal {
         return None;
     }
     let (kp, kq) = (p.normal, q.normal);
     let along = 3 - kp - kq;
     // Each one's thickness lies inside the other, clear of its ends.
-    let inside = |k: usize, thin: &Slab, wide: &Slab| thin.lo[k] > wide.lo[k] + TOLERANCE && thin.hi[k] < wide.hi[k] - TOLERANCE;
+    let inside = |k: usize, thin: &Part, wide: &Part| thin.lo[k] > wide.lo[k] + TOLERANCE && thin.hi[k] < wide.hi[k] - TOLERANCE;
     if !inside(kp, p, q) || !inside(kq, q, p) {
         return None;
     }
@@ -384,67 +509,93 @@ fn cross(p: &Slab, q: &Slab) -> Option<Crossing> {
     if to - from <= TOLERANCE {
         return None;
     }
+    // Where each is solid under the other's thickness. A panel cut away there
+    // altogether is not crossed at all.
+    let solid = [p.lands(along, from, to, kq, q.lo[kq], q.hi[kq]), q.lands(along, from, to, kp, p.lo[kp], p.hi[kp])];
+    if solid.iter().any(Vec::is_empty) {
+        return None;
+    }
+    let whole = solid.iter().all(|runs| runs.len() == 1 && runs[0].0 - from <= TOLERANCE && to - runs[0].1 <= TOLERANCE);
     let mut start = [0.0; 3];
     start[kp] = (p.lo[kp] + p.hi[kp]) / 2.0;
     start[kq] = (q.lo[kq] + q.hi[kq]) / 2.0;
     let mut end = start;
     start[along] = from;
     end[along] = to;
-    Some(Crossing { along, from, to, line: [start, end] })
+    Some(Crossing { along, from, to, line: [start, end], whole })
 }
 
 /// The slot a half-lap cuts into `panel` to let `other` through: from the
 /// panel's high edge down to the middle of the crossing, or from its low edge
 /// up to it. It is as wide as the other panel is thick, plus the clearance.
-fn half_slot(panel: &Slab, other: &Slab, crossing: &Crossing, from_above: bool, fit: Fit) -> Feature {
+/// `None` if the panel has no straight edge there to cut it into.
+fn half_slot(panel: &Part, other: &Part, crossing: &Crossing, from_above: bool, fit: Fit) -> Option<Feature> {
     let middle = (crossing.from + crossing.to) / 2.0;
     let ease = panel.clearance(fit) / 2.0;
     let k = other.normal;
     let (from, to) = own_range(panel, k, other.lo[k] - ease, other.hi[k] + ease);
-    let depth = if from_above { panel.hi[crossing.along] - middle } else { middle - panel.lo[crossing.along] };
-    Feature { side: side_facing(panel, crossing.along, from_above), from, to, out: -depth }
+    // The edge facing that way that the slot opens in: the outermost one that spans it.
+    let side = side_facing(panel, crossing.along, from_above);
+    let own = 1 - runs_along(side);
+    let height = |edge: usize| panel.world(own, panel.level(edge));
+    let spans = |edge: &usize| panel.reach(*edge).0 <= from && panel.reach(*edge).1 >= to;
+    let facing = (0..panel.edges.len()).filter(|&i| panel.edges[i].is_some_and(|e| e.side == side)).filter(spans);
+    let edge = if from_above { facing.max_by(|&a, &b| height(a).total_cmp(&height(b))) } else { facing.min_by(|&a, &b| height(a).total_cmp(&height(b))) }?;
+    let depth = if from_above { height(edge) - middle } else { middle - height(edge) };
+    (depth > TOLERANCE).then_some(Feature { edge, from, to, out: -depth })
 }
 
-/// Whether `p`'s edge ends against `q`'s face, and where.
-fn meet(p: &Slab, q: &Slab) -> Option<Met> {
+/// Everywhere one of `p`'s edges ends against `q`'s face.
+fn meet(p: &Part, q: &Part) -> Vec<Met> {
+    let mut found = Vec::new();
     if p.normal == q.normal {
-        return None;
+        return found;
     }
     let (kp, kq) = (p.normal, q.normal);
     let along = 3 - kp - kq;
     let near = |a: f64, b: f64| (a - b).abs() <= TOLERANCE;
-    // p stops at one of q's faces.
-    let above = near(p.lo[kq], q.hi[kq]);
-    let below = near(p.hi[kq], q.lo[kq]);
-    if !(above || below) {
-        return None;
+    // p stops at one of q's faces: its upper one from above, or its lower one from below.
+    for below in [false, true] {
+        let side = side_facing(p, kq, below);
+        let face = if below { q.lo[kq] } else { q.hi[kq] };
+        let own = runs_along(side);
+        for ending in 0..p.edges.len() {
+            if !p.edges[ending].is_some_and(|e| e.side == side) || !near(p.world(1 - own, p.level(ending)), face) {
+                continue;
+            }
+            let (low, high) = p.reach(ending);
+            let (a, b) = (p.world(own, low), p.world(own, high));
+            let (from, to) = (a.min(b).max(q.lo[along]), a.max(b).min(q.hi[along]));
+            if to - from <= TOLERANCE {
+                continue;
+            }
+            // All of p's thickness lands on q. Where an edge lands partly along
+            // q's edge and partly inside it, as a wall does at an inside corner
+            // of its floor, a leftover no longer than p is thick is not a joint.
+            let landings = q.lands(along, from, to, kp, p.lo[kp], p.hi[kp]);
+            let several = landings.len() > 1;
+            for (from, to, carrying) in landings {
+                if several && to - from <= p.thickness + TOLERANCE {
+                    continue;
+                }
+                let meeting = if carrying.is_some() { Meeting::Corner } else { Meeting::Tee };
+                let mut start = [0.0; 3];
+                start[kq] = (q.lo[kq] + q.hi[kq]) / 2.0;
+                start[kp] = (p.lo[kp] + p.hi[kp]) / 2.0;
+                let mut end = start;
+                start[along] = from;
+                end[along] = to;
+                found.push(Met { meeting, along, from, to, ending, carrying, line: [start, end] });
+            }
+        }
     }
-    // All of p's thickness lands on q.
-    if p.lo[kp] < q.lo[kp] - TOLERANCE || p.hi[kp] > q.hi[kp] + TOLERANCE {
-        return None;
-    }
-    let (from, to) = (p.lo[along].max(q.lo[along]), p.hi[along].min(q.hi[along]));
-    if to - from <= TOLERANCE {
-        return None;
-    }
-    let (flush_low, flush_high) = (near(p.lo[kp], q.lo[kp]), near(p.hi[kp], q.hi[kp]));
-    let meeting = if flush_low || flush_high { Meeting::Corner } else { Meeting::Tee };
-    let ending_side = side_facing(p, kq, below);
-    let carrying_side = (meeting == Meeting::Corner).then(|| side_facing(q, kp, flush_high));
-
-    let mut start = [0.0; 3];
-    start[kq] = (q.lo[kq] + q.hi[kq]) / 2.0;
-    start[kp] = (p.lo[kp] + p.hi[kp]) / 2.0;
-    let mut end = start;
-    start[along] = from;
-    end[along] = to;
-    Some(Met { meeting, along, from, to, ending_side, carrying_side, line: [start, end] })
+    found
 }
 
 /// The side of a panel that faces along a world axis, toward its high end or its low end.
-fn side_facing(slab: &Slab, axis: usize, high: bool) -> Side {
-    let own = if slab.axes[0].0 == axis { 0 } else { 1 };
-    let toward_max = high == (slab.axes[own].1 > 0.0);
+fn side_facing(part: &Part, axis: usize, high: bool) -> Side {
+    let own = part.own_axis(axis);
+    let toward_max = high == (part.axes[own].1 > 0.0);
     match (own, toward_max) {
         (0, true) => Side::MaxX,
         (0, false) => Side::MinX,
@@ -453,14 +604,10 @@ fn side_facing(slab: &Slab, axis: usize, high: bool) -> Side {
     }
 }
 
-fn edge_on(slab: &Slab, side: Side) -> Option<EntityId> {
-    slab.edges.iter().find(|(s, _)| *s == side).map(|(_, id)| *id)
-}
-
 /// A stretch of a world axis, in a panel's own x or y, lowest first.
-fn own_range(slab: &Slab, axis: usize, from: f64, to: f64) -> (f64, f64) {
-    let (_, direction) = slab.axes.iter().find(|(a, _)| *a == axis).expect("the joint runs along one of the panel's axes");
-    let own = |world: f64| direction * (world - slab.origin[axis]);
+fn own_range(part: &Part, axis: usize, from: f64, to: f64) -> (f64, f64) {
+    let (_, direction) = part.axes.iter().find(|(a, _)| *a == axis).expect("the joint runs along one of the panel's axes");
+    let own = |world: f64| direction * (world - part.origin[axis]);
     let (a, b) = (own(from), own(to));
     (a.min(b), a.max(b))
 }
@@ -470,7 +617,7 @@ fn own_range(slab: &Slab, axis: usize, from: f64, to: f64) -> (f64, f64) {
 /// carrying panel's edge; at a tee it is slots through its face. Tabs are
 /// counted along the joint from one end and the ending panel has every second
 /// one, so the carrying panel keeps both ends.
-fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32, fit: Fit) -> (Vec<Feature>, Vec<Feature>, Vec<Rect>) {
+fn cut(ending: &Part, carrying: &Part, met: &Met, count: u32, fit: Fit) -> (Vec<Feature>, Vec<Feature>, Vec<Rect>) {
     let width = (met.to - met.from) / f64::from(count);
     let ease = carrying.clearance(fit) / 2.0;
     let mut tabs = Vec::new();
@@ -479,12 +626,12 @@ fn cut(ending: &Slab, carrying: &Slab, met: &Met, count: u32, fit: Fit) -> (Vec<
     for i in (1..count).step_by(2) {
         let (from, to) = (met.from + width * f64::from(i), met.from + width * f64::from(i + 1));
         let (a, b) = own_range(ending, met.along, from, to);
-        tabs.push(Feature { side: met.ending_side, from: a, to: b, out: carrying.thickness });
+        tabs.push(Feature { edge: met.ending, from: a, to: b, out: carrying.thickness });
         // What receives the tab is wider than it by the carrying panel's clearance.
         let (a, b) = own_range(carrying, met.along, from - ease, to + ease);
-        match met.carrying_side {
+        match met.carrying {
             // A notch as deep as the ending panel is thick.
-            Some(side) => notches.push(Feature { side, from: a, to: b, out: -ending.thickness }),
+            Some(edge) => notches.push(Feature { edge, from: a, to: b, out: -ending.thickness }),
             // A slot as wide as the ending panel is thick, with the same clearance.
             None => {
                 let across = ending.normal;
@@ -502,77 +649,149 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
 }
 
 /// Whether a slot would leave less than one thickness of material between
-/// itself and the panel's edge.
-fn too_near_an_edge(slab: &Slab, slot: &Rect) -> bool {
-    let margin = slab.thickness - TOLERANCE;
-    (0..2).any(|k| slot.min[k] - slab.rect.min[k] < margin || slab.rect.max[k] - slot.max[k] < margin)
+/// itself and the panel's edge, or a hole drawn in the panel.
+fn too_near_an_edge(part: &Part, slot: &Rect) -> bool {
+    let margin = part.thickness - TOLERANCE;
+    let middle = [(slot.min[0] + slot.max[0]) / 2.0, (slot.min[1] + slot.max[1]) / 2.0];
+    if !within(&part.corners, middle) {
+        return true;
+    }
+    std::iter::once(&part.corners).chain(&part.holes).any(|ring| (0..ring.len()).any(|i| gap(slot, ring[i], ring[(i + 1) % ring.len()]) < margin))
+}
+
+/// Whether a point is inside a closed run of corners.
+fn within(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// How far a straight stretch from `a` to `b` is from a rectangle: zero if it touches or enters it.
+fn gap(rect: &Rect, a: [f64; 2], b: [f64; 2]) -> f64 {
+    let inside = |p: [f64; 2]| (0..2).all(|k| p[k] >= rect.min[k] && p[k] <= rect.max[k]);
+    if inside(a) || inside(b) {
+        return 0.0;
+    }
+    let corners = [rect.min, [rect.max[0], rect.min[1]], rect.max, [rect.min[0], rect.max[1]]];
+    (0..4).map(|i| between(a, b, corners[i], corners[(i + 1) % 4])).fold(f64::INFINITY, f64::min)
+}
+
+/// The shortest distance between two straight stretches: zero if they cross.
+fn between(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> f64 {
+    let turn = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    if turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0 {
+        return 0.0;
+    }
+    let reach = |p: [f64; 2], s: [f64; 2], e: [f64; 2]| {
+        let (along, to) = ([e[0] - s[0], e[1] - s[1]], [p[0] - s[0], p[1] - s[1]]);
+        let length = along[0] * along[0] + along[1] * along[1];
+        let t = if length > 0.0 { ((to[0] * along[0] + to[1] * along[1]) / length).clamp(0.0, 1.0) } else { 0.0 };
+        (to[0] - t * along[0]).hypot(to[1] - t * along[1])
+    };
+    reach(a, c, d).min(reach(b, c, d)).min(reach(c, a, b)).min(reach(d, a, b))
 }
 
 /// Whether any of these features would overlap one already on the panel, or
-/// run off the end of its side.
-fn clashes(slab: &Slab, new: &[Feature]) -> bool {
+/// run off the end of its edge.
+fn clashes(part: &Part, new: &[Feature]) -> bool {
     new.iter().any(|f| {
-        let (low, high) = match f.side {
-            Side::MinY | Side::MaxY => (slab.rect.min[0], slab.rect.max[0]),
-            Side::MinX | Side::MaxX => (slab.rect.min[1], slab.rect.max[1]),
-        };
+        let (low, high) = part.reach(f.edge);
         f.from <= low + TOLERANCE
             || f.to >= high - TOLERANCE
-            || slab.features.iter().any(|old| old.side == f.side && old.from < f.to + TOLERANCE && f.from < old.to + TOLERANCE)
+            || part.features.iter().any(|old| old.edge == f.edge && old.from < f.to + TOLERANCE && f.from < old.to + TOLERANCE)
     })
 }
 
-/// Turns a place along one side of a rectangle, and a distance out from that
-/// side, into a point.
-type OnSide = fn(&Rect, f64, f64) -> [f64; 2];
+/// Turns where an edge lies, a place along it and a distance out from it into a point.
+type OnEdge = fn(f64, f64, f64) -> [f64; 2];
 
-/// A rectangle's outline, counter-clockwise from its lowest corner, with tabs
-/// and notches along its sides.
-fn shaped(rect: &Rect, features: &[Feature]) -> Vec<[f64; 2]> {
-    let ([x0, y0], [x1, y1]) = (rect.min, rect.max);
-    let mut points = Vec::with_capacity(4 + 4 * features.len());
-    // Each side in turn: where it starts, and how a place along it and a
-    // distance out from it become a point.
-    let sides: [(Side, [f64; 2], OnSide, bool); 4] = [
-        (Side::MinY, [x0, y0], |r, s, out| [s, r.min[1] - out], true),
-        (Side::MaxX, [x1, y0], |r, s, out| [r.max[0] + out, s], true),
-        (Side::MaxY, [x1, y1], |r, s, out| [s, r.max[1] + out], false),
-        (Side::MinX, [x0, y1], |r, s, out| [r.min[0] - out, s], false),
-    ];
-    for (side, corner, at, rising) in sides {
-        points.push(corner);
-        let mut on_side: Vec<&Feature> = features.iter().filter(|f| f.side == side).collect();
-        on_side.sort_by(|a, b| a.from.total_cmp(&b.from));
+/// A panel's outline, counter-clockwise from its lowest corner, with tabs and
+/// notches along its edges.
+fn shaped(part: &Part) -> Vec<[f64; 2]> {
+    let mut points = Vec::with_capacity(part.corners.len() + 4 * part.features.len());
+    for (index, corner) in part.corners.iter().enumerate() {
+        points.push(*corner);
+        let Some(edge) = part.edges[index] else { continue };
+        let level = part.level(index);
+        // How a place along the edge and a distance out from it become a
+        // point, and whether going round the outline goes up the edge's axis.
+        let (at, rising): (OnEdge, bool) = match edge.side {
+            Side::MinY => (|level, s, out| [s, level - out], true),
+            Side::MaxX => (|level, s, out| [level + out, s], true),
+            Side::MaxY => (|level, s, out| [s, level + out], false),
+            Side::MinX => (|level, s, out| [level - out, s], false),
+        };
+        let mut on_edge: Vec<&Feature> = part.features.iter().filter(|f| f.edge == index).collect();
+        on_edge.sort_by(|a, b| a.from.total_cmp(&b.from));
         if !rising {
-            on_side.reverse();
+            on_edge.reverse();
         }
-        for f in on_side {
+        for f in on_edge {
             let (first, last) = if rising { (f.from, f.to) } else { (f.to, f.from) };
-            points.extend([at(rect, first, 0.0), at(rect, first, f.out), at(rect, last, f.out), at(rect, last, 0.0)]);
+            points.extend([at(level, first, 0.0), at(level, first, f.out), at(level, last, f.out), at(level, last, 0.0)]);
         }
     }
     points
 }
 
-/// A panel as a slab, if it is a rectangle squared up with the world's axes.
-fn slab(document: &Document, id: PanelId) -> Option<Slab> {
+/// A panel as a part, if it is a rectangle squared up with the world's axes.
+fn slab(document: &Document, id: PanelId) -> Option<Part> {
+    rect_of(document.sketch(document.panel(id)?.sketch)?)?;
+    part(document, id)
+}
+
+/// A panel as a part, if its outline closes and it is squared up with the world's axes.
+fn part(document: &Document, id: PanelId) -> Option<Part> {
     let panel = document.panel(id)?;
     let sketch = document.sketch(panel.sketch)?;
     let material = document.material(panel.material)?;
-    let rect = rect_of(sketch)?;
     let plane = sketch.plane;
     let axis_of = |v: [f64; 3]| {
         let k = (0..3).find(|&k| (v[k].abs() - 1.0).abs() <= TOLERANCE)?;
         (0..3).all(|i| i == k || v[i].abs() <= TOLERANCE).then_some((k, v[k].signum()))
     };
     let (x, y, n) = (axis_of(plane.x_axis)?, axis_of(plane.y_axis)?, axis_of(plane.normal())?);
+    let traced = traced(sketch).ok()?;
+    // Start from the lowest corner, and the leftmost of those, so that the
+    // same outline always comes out the same way round from the same place.
+    let count = traced.outer.len();
+    let first = (0..count).min_by(|&a, &b| {
+        let (a, b) = (traced.outer[a].at, traced.outer[b].at);
+        a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0]))
+    })?;
+    let corners: Vec<[f64; 2]> = (0..count).map(|i| traced.outer[(first + i) % count].at).collect();
+    let edges = (0..count)
+        .map(|i| {
+            let id = traced.outer[(first + i) % count].edge?;
+            let (from, to) = (corners[i], corners[(i + 1) % count]);
+            let (level, upright) = ((from[1] - to[1]).abs() <= TOLERANCE, (from[0] - to[0]).abs() <= TOLERANCE);
+            // Going round counter-clockwise, the outside is on the right.
+            let side = match (level, upright) {
+                (true, false) if to[0] > from[0] => Side::MinY,
+                (true, false) => Side::MaxY,
+                (false, true) if to[1] > from[1] => Side::MaxX,
+                (false, true) => Side::MinX,
+                _ => return None,
+            };
+            Some(Edge { id, side })
+        })
+        .collect();
+    let extent = corners.iter().skip(1).fold(Rect { min: corners[0], max: corners[0] }, |r, p| Rect {
+        min: [r.min[0].min(p[0]), r.min[1].min(p[1])],
+        max: [r.max[0].max(p[0]), r.max[1].max(p[1])],
+    });
     let depth = match panel.thickness_side {
         ThicknessSide::Positive => material.thickness,
         ThicknessSide::Negative => -material.thickness,
     };
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for (px, py, pz) in [(rect.min[0], rect.min[1], 0.0), (rect.max[0], rect.max[1], depth)] {
+    for (px, py, pz) in [(extent.min[0], extent.min[1], 0.0), (extent.max[0], extent.max[1], depth)] {
         let mut point = plane.origin;
         point[x.0] += x.1 * px;
         point[y.0] += y.1 * py;
@@ -582,11 +801,13 @@ fn slab(document: &Document, id: PanelId) -> Option<Slab> {
             hi[k] = hi[k].max(point[k]);
         }
     }
-    let edges = sketch.entities.iter().filter_map(|e| Some((side_of(sketch, e.id)?, e.id))).collect();
-    Some(Slab {
+    Some(Part {
         id,
         name: panel.name.clone(),
-        rect,
+        corners,
+        edges,
+        holes: traced.holes,
+        extent,
         thickness: material.thickness,
         clearances: [Fit::Press, Fit::Snug, Fit::Loose].map(|fit| material.clearance(fit)),
         lo,
@@ -594,7 +815,6 @@ fn slab(document: &Document, id: PanelId) -> Option<Slab> {
         normal: n.0,
         axes: [x, y],
         origin: plane.origin,
-        edges,
         features: Vec::new(),
         slots: Vec::new(),
     })
@@ -1367,5 +1587,252 @@ mod tests {
                 assert!((span(0) - part.size[0] - kerf).abs() < 1e-6 && (span(1) - part.size[1] - kerf).abs() < 1e-6, "{}", part.name);
             }
         }
+    }
+
+    use crate::model::Shape;
+
+    /// A design made by hand: one material `t` thick, and panels with any outline.
+    struct Handmade {
+        document: Document,
+    }
+
+    impl Handmade {
+        fn new(t: f64) -> Self {
+            let mut document = new_design().document().clone();
+            document.materials[0].thickness = t;
+            Handmade { document }
+        }
+
+        /// Add a panel whose outline is these corners joined by lines, plus any other shapes.
+        fn panel(&mut self, name: &str, plane: Plane, side: ThicknessSide, corners: &[[f64; 2]], more: Vec<Shape>) -> PanelId {
+            use crate::id::SketchId;
+            use crate::model::{Entity, Panel, Sketch};
+            let lines = (0..corners.len()).map(|i| Shape::Line { from: corners[i], to: corners[(i + 1) % corners.len()] });
+            let sketch = SketchId(self.document.allocate_id());
+            let entities = lines.chain(more).map(|shape| Entity { id: EntityId(self.document.allocate_id()), shape }).collect();
+            self.document.sketches.push(Sketch { id: sketch, name: format!("{name} outline"), plane, entities });
+            let id = PanelId(self.document.allocate_id());
+            let material = self.document.materials[0].id;
+            self.document.panels.push(Panel { id, name: name.into(), sketch, material, thickness_side: side });
+            self.document.validate().unwrap();
+            id
+        }
+
+        /// How many panels fill a point in space: going by their outlines as
+        /// drawn, and going by their outlines with the joints cut.
+        fn filled(&self, built: &Built, point: [f64; 3]) -> (usize, usize) {
+            let (mut drawn, mut jointed) = (0, 0);
+            for panel in &self.document.panels {
+                let sketch = self.document.sketch(panel.sketch).unwrap();
+                let t = self.document.material(panel.material).unwrap().thickness;
+                let (plane, n) = (sketch.plane, sketch.plane.normal());
+                let d = [0, 1, 2].map(|k| point[k] - plane.origin[k]);
+                let dot = |axis: [f64; 3]| d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                let depth = if panel.thickness_side == ThicknessSide::Positive { dot(n) } else { -dot(n) };
+                if depth <= 0.0 || depth >= t {
+                    continue;
+                }
+                let at = [dot(plane.x_axis), dot(plane.y_axis)];
+                let solid = |o: &Outline| inside(&o.outer, at) && !o.holes.iter().any(|hole| inside(hole, at));
+                drawn += usize::from(solid(&outline(sketch).unwrap()));
+                jointed += usize::from(solid(built.outline(panel.id).unwrap().as_ref().unwrap()));
+            }
+            (drawn, jointed)
+        }
+
+        /// Sample a block of space on a grid that never lands on a face.
+        /// Wherever a panel was drawn there must be exactly one panel once
+        /// the joints are cut, and nowhere else may there be any.
+        fn assert_filled_once(&self, built: &Built, size: [f64; 3]) {
+            self.assert_filled_once_by(built, size, 1.37);
+        }
+
+        fn assert_filled_once_by(&self, built: &Built, size: [f64; 3], step: f64) {
+            let (mut wrong, mut solid) = (0, 0);
+            let mut x = -4.89;
+            while x < size[0] + 5.0 {
+                let mut y = -4.87;
+                while y < size[1] + 5.0 {
+                    let mut z = -4.83;
+                    while z < size[2] + 5.0 {
+                        let (drawn, jointed) = self.filled(built, [x, y, z]);
+                        // Only panels that cross are drawn through each other.
+                        assert!(drawn <= 1 || built.joints.iter().any(|j| j.meeting == Meeting::Cross), "the test's own panels overlap at {x}, {y}, {z}");
+                        solid += drawn.min(1);
+                        wrong += usize::from(jointed != drawn.min(1));
+                        z += step;
+                    }
+                    y += step;
+                }
+                x += step;
+            }
+            assert!(solid > 1000, "the grid found only {solid} points of material");
+            assert_eq!(wrong, 0, "points filled by no panel, or by two");
+        }
+    }
+
+    /// A floor shaped like an L, `w` by `l` overall, with a wall on each of its
+    /// six edges up to a box height of `h`, all in material `t` thick. Walls
+    /// along X run their edge's full length and walls along Y fit between
+    /// them, except at the inside corner, where one wall has to run a
+    /// thickness past the corner for the other to end against.
+    fn l_shaped_box(t: f64, w: f64, l: f64, h: f64) -> Handmade {
+        use ThicknessSide::{Negative, Positive};
+        // Where the inside corner is.
+        let (a, b) = (w / 2.0, l * 0.6);
+        let mut made = Handmade::new(t);
+        made.panel("Floor", Plane::ground(), Positive, &[[0.0, 0.0], [w, 0.0], [w, b], [a, b], [a, l], [0.0, l]], vec![]);
+        let wall = |from: f64, to: f64| [[from, t], [to, t], [to, h], [from, h]];
+        made.panel("Front", Plane::facing_front(0.0), Negative, &wall(0.0, w), vec![]);
+        made.panel("Right", Plane::facing_side(w), Negative, &wall(t, b - t), vec![]);
+        made.panel("Step", Plane::facing_front(b), Positive, &wall(a - t, w), vec![]);
+        made.panel("Inner", Plane::facing_side(a), Negative, &wall(b, l - t), vec![]);
+        made.panel("Back", Plane::facing_front(l), Positive, &wall(0.0, a), vec![]);
+        made.panel("Left", Plane::facing_side(0.0), Positive, &wall(t, l - t), vec![]);
+        made
+    }
+
+    #[test]
+    fn l_shaped_boxes_of_many_sizes_and_thicknesses_are_jointed_all_round() {
+        for t in [1.5, 3.0, 4.3, 6.0] {
+            for (w, l, h) in [(120.0, 100.0, 40.0), (200.0, 150.0, 60.0), (90.0, 84.0, 30.0), (61.0, 77.5, 33.0)] {
+                let made = l_shaped_box(t, w, l, h);
+                let built = build(&made.document);
+                assert_eq!(built.joints.len(), 12, "{w} × {l} × {h} in {t} mm");
+                assert!(built.joints.iter().all(|j| j.kind == Made::Finger && j.problem.is_none()), "{w} × {l} × {h} in {t} mm: {:#?}", built.joints);
+                made.assert_filled_once_by(&built, [w, l, h], 2.93);
+            }
+        }
+    }
+
+    #[test]
+    fn walls_on_an_l_shaped_floor_are_finger_jointed_all_round_and_fill_the_box_once() {
+        let made = l_shaped_box(3.0, 120.0, 100.0, 40.0);
+        let built = build(&made.document);
+        let between = |p: &str, q: &str| built.joints.iter().filter(|j| j.names == [p, q]).collect::<Vec<_>>();
+        // Six walls on the floor and six corners between walls, the inside corner among them.
+        assert_eq!(built.joints.len(), 12);
+        assert!(built.joints.iter().all(|j| j.meeting == Meeting::Corner && j.kind == Made::Finger && j.problem.is_none()), "{:#?}", built.joints);
+        assert!(built.joints.iter().all(|j| j.edges.iter().all(Option::is_some)));
+        // Each wall is jointed along the floor edge it stands on, and no further:
+        // the wall at the step runs 3 mm past the inside corner, over open floor.
+        assert_eq!(between("Step", "Floor")[0].length, 60.0);
+        assert_eq!(between("Step", "Floor")[0].line, [[60.0, 58.5, 1.5], [120.0, 58.5, 1.5]]);
+        assert_eq!(between("Inner", "Floor")[0].length, 37.0);
+        assert_eq!(between("Inner", "Step")[0].length, 37.0);
+        assert_eq!(between("Front", "Floor")[0].finger_count, 13);
+        // The floor names six different edges of its own, one for each wall.
+        let mut floor_edges: Vec<_> = built.joints.iter().filter(|j| j.names[1] == "Floor").map(|j| j.edges[1].unwrap()).collect();
+        floor_edges.sort();
+        floor_edges.dedup();
+        assert_eq!(floor_edges.len(), 6);
+        made.assert_filled_once(&built, [120.0, 100.0, 40.0]);
+    }
+
+    #[test]
+    fn a_wall_with_a_doorway_and_a_stepped_top_is_jointed_along_each_straight_stretch() {
+        use ThicknessSide::{Negative, Positive};
+        let mut made = Handmade::new(3.0);
+        made.panel("Floor", Plane::ground(), Positive, &[[0.0, 0.0], [90.0, 0.0], [90.0, 50.0], [0.0, 50.0]], vec![]);
+        // The front wall has a doorway cut up from its foot and a step in its top.
+        let front = [[0.0, 3.0], [30.0, 3.0], [30.0, 20.0], [50.0, 20.0], [50.0, 3.0], [90.0, 3.0], [90.0, 30.0], [45.0, 30.0], [45.0, 40.0], [0.0, 40.0]];
+        made.panel("Front", Plane::facing_front(0.0), Negative, &front, vec![]);
+        made.panel("Left", Plane::facing_side(0.0), Positive, &[[3.0, 3.0], [50.0, 3.0], [50.0, 40.0], [3.0, 40.0]], vec![]);
+        made.panel("Right", Plane::facing_side(90.0), Negative, &[[3.0, 3.0], [50.0, 3.0], [50.0, 30.0], [3.0, 30.0]], vec![]);
+        let built = build(&made.document);
+        // The front wall meets the floor twice, either side of the doorway, on two edges of its own.
+        let feet: Vec<_> = built.joints.iter().filter(|j| j.names == ["Front", "Floor"]).collect();
+        assert_eq!(feet.iter().map(|j| (j.length, j.finger_count, j.kind)).collect::<Vec<_>>(), [(30.0, 3, Made::Finger), (40.0, 5, Made::Finger)]);
+        assert_ne!(feet[0].edges[0], feet[1].edges[0]);
+        assert_eq!(feet[0].edges[1], feet[1].edges[1], "both are along the floor's one front edge");
+        // Each side wall is jointed to the front wall for as high as both reach.
+        let corner = |side: &str| built.joints.iter().find(|j| j.names == [side, "Front"]).unwrap();
+        assert_eq!((corner("Left").length, corner("Left").kind), (37.0, Made::Finger));
+        assert_eq!((corner("Right").length, corner("Right").kind), (27.0, Made::Finger));
+        assert!(built.joints.iter().all(|j| j.problem.is_none()), "{:#?}", built.joints);
+        made.assert_filled_once(&built, [90.0, 50.0, 40.0]);
+    }
+
+    #[test]
+    fn a_hole_drawn_in_a_panel_is_kept_and_slots_keep_a_thickness_clear_of_it() {
+        use ThicknessSide::Positive;
+        let floor = [[0.0, 0.0], [100.0, 0.0], [100.0, 80.0], [0.0, 80.0]];
+        let divider = [[20.0, 3.0], [80.0, 3.0], [80.0, 30.0], [20.0, 30.0]];
+        // A divider stands across the middle of a floor that has a round hole in it.
+        let stood = |hole_y: f64| {
+            let mut made = Handmade::new(3.0);
+            made.panel("Floor", Plane::ground(), Positive, &floor, vec![Shape::Circle { center: [50.0, hole_y], radius: 6.0 }]);
+            made.panel("Divider", Plane::facing_front(41.5), Positive, &divider, vec![]);
+            made
+        };
+        // Well clear of the hole: tabs go through slots, and the hole is still there.
+        let made = stood(20.0);
+        let built = build(&made.document);
+        assert_eq!(built.joints.len(), 1);
+        assert_eq!((built.joints[0].meeting, built.joints[0].kind, built.joints[0].finger_count), (Meeting::Tee, Made::TabSlot, 7));
+        let cut = built.outline(made.document.panels[0].id).unwrap().as_ref().unwrap();
+        assert_eq!(cut.holes.len(), 1 + 3);
+        assert!(cut.holes[0].len() > 8, "the drawn hole comes first, as drawn");
+        made.assert_filled_once(&built, [100.0, 80.0, 30.0]);
+        // The divider occupies y from 38.5 to 41.5. A hole whose rim is 2 mm
+        // from that leaves less than a thickness beside the middle slot.
+        let made = stood(30.5);
+        let built = build(&made.document);
+        assert_eq!(built.joints[0].kind, Made::Butt);
+        assert_eq!(built.joints[0].problem.as_deref(), Some("It is too close to the edge of Floor to cut slots"));
+        assert_eq!(built.outline(made.document.panels[0].id).unwrap().as_ref().unwrap().holes.len(), 1);
+    }
+
+    #[test]
+    fn rounded_top_corners_leave_the_straight_edges_jointed() {
+        use ThicknessSide::{Negative, Positive};
+        let mut made = Handmade::new(3.0);
+        made.panel("Floor", Plane::ground(), Positive, &[[0.0, 0.0], [80.0, 0.0], [80.0, 50.0], [0.0, 50.0]], vec![]);
+        // The front wall's top corners are rounded to a 10 mm radius: five lines and two arcs.
+        let front = vec![
+            Shape::Line { from: [0.0, 3.0], to: [80.0, 3.0] },
+            Shape::Line { from: [80.0, 3.0], to: [80.0, 30.0] },
+            Shape::Arc { center: [70.0, 30.0], radius: 10.0, start_angle: 0.0, end_angle: 90.0 },
+            Shape::Line { from: [70.0, 40.0], to: [10.0, 40.0] },
+            Shape::Arc { center: [10.0, 30.0], radius: 10.0, start_angle: 90.0, end_angle: 180.0 },
+            Shape::Line { from: [0.0, 30.0], to: [0.0, 3.0] },
+        ];
+        let id = made.panel("Front", Plane::facing_front(0.0), Negative, &[], front);
+        made.panel("Left", Plane::facing_side(0.0), Positive, &[[3.0, 3.0], [50.0, 3.0], [50.0, 40.0], [3.0, 40.0]], vec![]);
+        let built = build(&made.document);
+        let joint = |p: &str, q: &str| built.joints.iter().find(|j| j.names == [p, q]).unwrap();
+        assert_eq!((joint("Front", "Floor").length, joint("Front", "Floor").kind), (80.0, Made::Finger));
+        // The side wall is jointed to the front wall's straight edge only, up to where the curve starts.
+        assert_eq!((joint("Left", "Front").length, joint("Left", "Front").kind), (27.0, Made::Finger));
+        // The curve itself comes through untouched: every point of both arcs is still in the outline.
+        let cut = &built.outline(id).unwrap().as_ref().unwrap().outer;
+        let on_an_arc = |p: &&[f64; 2]| [[70.0, 30.0], [10.0, 30.0]].iter().any(|c: &[f64; 2]| ((p[0] - c[0]).hypot(p[1] - c[1]) - 10.0).abs() < 1e-9 && p[1] > 30.0 + 1e-9);
+        assert!(cut.iter().filter(on_an_arc).count() >= 10);
+        made.assert_filled_once(&built, [80.0, 50.0, 40.0]);
+    }
+
+    #[test]
+    fn dividers_cross_with_a_half_lap_only_where_both_have_a_straight_edge_to_slot() {
+        use ThicknessSide::Positive;
+        let crossed = |top: Vec<[f64; 2]>| {
+            let mut made = Handmade::new(3.0);
+            let mut one = vec![[0.0, 0.0], [100.0, 0.0]];
+            one.extend(top);
+            made.panel("Across", Plane::facing_front(51.5), Positive, &one, vec![]);
+            made.panel("Along", Plane::facing_side(48.5), Positive, &[[0.0, 0.0], [100.0, 0.0], [100.0, 30.0], [0.0, 30.0]], vec![]);
+            made
+        };
+        // A step in the first divider's top, well away from the crossing: it
+        // is slotted from the lower stretch of its top, down to the middle of the 20 mm they share.
+        let made = crossed(vec![[100.0, 20.0], [70.0, 20.0], [70.0, 30.0], [0.0, 30.0]]);
+        let built = build(&made.document);
+        assert_eq!(built.joints.len(), 1);
+        assert_eq!((built.joints[0].meeting, built.joints[0].kind), (Meeting::Cross, Made::HalfLap));
+        made.assert_filled_once(&built, [100.0, 100.0, 30.0]);
+        // A top that slopes where they cross has no straight edge to slot.
+        let made = crossed(vec![[100.0, 30.0], [0.0, 12.0]]);
+        let built = build(&made.document);
+        assert_eq!((built.joints[0].meeting, built.joints[0].kind), (Meeting::Cross, Made::Butt));
+        assert_eq!(built.joints[0].problem.as_deref(), Some("One of them does not have a straight edge to slot where they cross"));
     }
 }
