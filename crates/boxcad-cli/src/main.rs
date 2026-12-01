@@ -167,6 +167,12 @@ enum Command {
         /// The project file to read
         path: PathBuf,
     },
+    /// Print every panel's outline with its joints cut, before kerf, to the
+    /// last digit: what a sweep compares to prove a change moved nothing.
+    Outlines {
+        /// The project file to read
+        path: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -188,6 +194,7 @@ fn main() -> ExitCode {
             sample_box(&path, shape, thickness, kerf, dividers, crossing, [floor_thickness, divider_thickness])
         }
         Command::Info { path } => info(&path),
+        Command::Outlines { path } => outlines(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
         Command::License(command) => license(command),
         Command::Export { project, output, bed } => export(&project, &output, bed.as_deref()),
@@ -319,6 +326,27 @@ fn info(path: &Path) -> Outcome {
     println!("  parameters: {}", doc.parameters.len());
     for p in &doc.parameters {
         println!("    {} = {}", p.name, p.value);
+    }
+    Ok(())
+}
+
+fn outlines(path: &Path) -> Outcome {
+    let doc = file::load(path)?;
+    let built = boxcad_core::joints::build(&doc);
+    // `{:?}` prints the shortest text that reads back as the same number, so
+    // two outlines print alike only if they are the same to the last bit.
+    let points = |points: &[[f64; 2]]| points.iter().map(|p| format!("{:?},{:?}", p[0], p[1])).collect::<Vec<_>>().join(" ");
+    for panel in &doc.panels {
+        match built.outline(panel.id) {
+            Some(Ok(outline)) => {
+                println!("{}: {}", panel.name, points(&outline.outer));
+                for hole in &outline.holes {
+                    println!("  hole: {}", points(hole));
+                }
+            }
+            Some(Err(problem)) => println!("{}: cannot be drawn: {problem}", panel.name),
+            None => println!("{}: no outline", panel.name),
+        }
     }
     Ok(())
 }
