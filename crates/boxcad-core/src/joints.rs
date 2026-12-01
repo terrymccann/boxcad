@@ -69,6 +69,9 @@ pub struct JointView {
     pub line: [[f64; 3]; 2],
     /// How long that line is.
     pub length: f64,
+    /// The angle between the two panels, in degrees, measured inside the
+    /// corner: 90 unless the panels are turned to each other.
+    pub angle: f64,
     /// How many fingers there are, counting both panels', and how wide each is.
     pub finger_count: u32,
     pub finger_width: f64,
@@ -138,8 +141,27 @@ fn runs_along(side: Side) -> usize {
     }
 }
 
-/// A panel squared up with the world's axes, whatever its outline: the space
-/// it fills, how its own x and y run, and the sides joints can be cut into.
+/// How a panel that stands upright runs, seen from above: its own y is
+/// straight up, and its own x and its thickness lie flat.
+#[derive(Debug, Clone, Copy)]
+struct Upright {
+    /// Where its own origin is on the ground, and how high.
+    origin: [f64; 2],
+    base: f64,
+    /// The way its own x runs, and the way its thickness grows from the face
+    /// its outline is drawn on, each one unit long.
+    x: [f64; 2],
+    out: [f64; 2],
+}
+
+/// The widest and narrowest corners, measured inside, that fingers are cut
+/// for: a three-sided box and a twelve-sided one.
+pub const SHARPEST: f64 = 60.0;
+pub const FLATTEST: f64 = 150.0;
+
+/// A panel whatever its outline: the space it fills, how its own x and y run,
+/// and the sides joints can be cut into. It is either squared up with the
+/// world's axes, or stands upright turned to them, or both.
 struct Part {
     id: PanelId,
     name: String,
@@ -158,11 +180,16 @@ struct Part {
     clearances: [f64; 3],
     lo: [f64; 3],
     hi: [f64; 3],
+    /// Whether it is squared up with the world's axes. The next two say how;
+    /// for a panel that is not, they mean nothing and must not be read.
+    squared: bool,
     /// The world axis its thickness runs along.
     normal: usize,
     /// The world axis, and the direction along it, of its own x and of its own y.
     axes: [(usize, f64); 2],
     origin: [f64; 3],
+    /// How it runs seen from above, if it stands upright.
+    upright: Option<Upright>,
     /// What its joints cut into each edge.
     features: Vec<Feature>,
     /// The slots its joints cut through its face, in its own x and y.
@@ -317,6 +344,7 @@ pub fn build(document: &Document) -> Built {
                 chosen: chosen.is_some(),
                 line: crossing.line,
                 length: crossing.to - crossing.from,
+                angle: 90.0,
                 finger_count: 0,
                 finger_width: 0.0,
                 asked_width: None,
@@ -361,6 +389,7 @@ pub fn build(document: &Document) -> Built {
                     chosen: chosen.is_some(),
                     line: met.line,
                     length: met.to - met.from,
+                    angle: 90.0,
                     finger_count: 0,
                     finger_width: 0.0,
                     asked_width: chosen.and_then(|j| j.finger_width),
@@ -417,6 +446,70 @@ pub fn build(document: &Document) -> Built {
         }
     }
 
+    // Upright panels turned to each other meet end to end at a corner, and
+    // share it: each has fingers the other has gaps for.
+    for i in 0..parts.len() {
+        for j in i + 1..parts.len() {
+            let (Some(a), Some(b)) = (&parts[i], &parts[j]) else { continue };
+            for turn in turns(a, b) {
+                let (a, b) = (parts[i].as_ref().expect("checked"), parts[j].as_ref().expect("checked"));
+                // The first panel named has the fingers that stop short of both
+                // ends: the user's choice says which, and otherwise the earlier one.
+                let chosen = document.joint_between(a.id, b.id);
+                let swapped = chosen.is_some_and(|c| c.a.panel == b.id);
+                let (first, second, f, g) = if swapped { (b, a, 1, 0) } else { (a, b, 0, 1) };
+                let wanted = chosen.map_or(JointKind::Finger, |j| j.kind);
+                let mut view = JointView {
+                    panels: [first.id, second.id],
+                    names: [first.name.clone(), second.name.clone()],
+                    edges: [first.edges[turn.ends[f]].map(|e| e.id), second.edges[turn.ends[g]].map(|e| e.id)],
+                    meeting: Meeting::Corner,
+                    kind: Made::Butt,
+                    chosen: chosen.is_some(),
+                    line: turn.line,
+                    length: turn.to - turn.from,
+                    angle: turn.angle,
+                    finger_count: 0,
+                    finger_width: 0.0,
+                    asked_width: chosen.and_then(|j| j.finger_width),
+                    asked_count: chosen.and_then(|j| j.finger_count),
+                    fit: chosen.map_or(Fit::Snug, |j| j.fit),
+                    problem: None,
+                };
+                if wanted == JointKind::Finger {
+                    let count = match (&turn.reach, [a, b].into_iter().find(|s| s.too_narrow())) {
+                        (Err(problem), _) => Err(problem.clone()),
+                        (_, Some(narrow)) => {
+                            if !too_narrow.contains(&narrow.name) {
+                                too_narrow.push(narrow.name.clone());
+                            }
+                            Err(format!("{} is too narrow to joint: {NARROW_RULE}", narrow.name))
+                        }
+                        (Ok(_), None) => fingers(view.length, a.thickness.max(b.thickness), view.asked_width, view.asked_count),
+                    };
+                    match (count, &turn.reach) {
+                        (Ok(count), Ok(reach)) => {
+                            let on_first = fingers_at_a_turn(first, turn.ends[f], &turn, count, true, reach[f], view.fit);
+                            let on_second = fingers_at_a_turn(second, turn.ends[g], &turn, count, false, reach[g], view.fit);
+                            if overlaps(first, &on_first) || overlaps(second, &on_second) {
+                                view.problem = Some("Another joint already uses part of this edge".into());
+                            } else {
+                                view.kind = Made::Finger;
+                                view.finger_count = count;
+                                view.finger_width = view.length / f64::from(count);
+                                parts[if swapped { j } else { i }].as_mut().expect("checked").features.extend(on_first);
+                                parts[if swapped { i } else { j }].as_mut().expect("checked").features.extend(on_second);
+                            }
+                        }
+                        (Err(problem), _) => view.problem = Some(problem),
+                        (Ok(_), Err(problem)) => view.problem = Some(problem.clone()),
+                    }
+                }
+                joints.push(view);
+            }
+        }
+    }
+
     let outlines = document
         .panels
         .iter()
@@ -428,8 +521,7 @@ pub fn build(document: &Document) -> Built {
                     let hole = |r: &Rect| vec![r.min, [r.min[0], r.max[1]], r.max, [r.max[0], r.min[1]]];
                     Ok(Outline { outer: shaped(part), holes: part.holes.iter().cloned().chain(part.slots.iter().map(hole)).collect() })
                 }
-                // A panel that is not squared up with the world's axes, or
-                // whose outline does not close, is left as drawn.
+                // A panel that is tilted, or whose outline does not close, is left as drawn.
                 None => match document.sketch(panel.sketch) {
                     Some(sketch) => outline(sketch).map_err(|e| e.to_string()),
                     None => Err("its outline is missing".to_owned()),
@@ -495,7 +587,7 @@ struct Crossing {
 
 /// Whether two panels pass right through each other, and where.
 fn cross(p: &Part, q: &Part) -> Option<Crossing> {
-    if p.normal == q.normal {
+    if !p.squared || !q.squared || p.normal == q.normal {
         return None;
     }
     let (kp, kq) = (p.normal, q.normal);
@@ -548,7 +640,7 @@ fn half_slot(panel: &Part, other: &Part, crossing: &Crossing, from_above: bool, 
 /// Everywhere one of `p`'s edges ends against `q`'s face.
 fn meet(p: &Part, q: &Part) -> Vec<Met> {
     let mut found = Vec::new();
-    if p.normal == q.normal {
+    if !p.squared || !q.squared || p.normal == q.normal {
         return found;
     }
     let (kp, kq) = (p.normal, q.normal);
@@ -590,6 +682,158 @@ fn meet(p: &Part, q: &Part) -> Vec<Met> {
         }
     }
     found
+}
+
+/// A corner where two upright panels turned to each other meet end to end:
+/// the inside faces of both end on one upright line.
+struct Turn {
+    /// The end edge of each panel.
+    ends: [usize; 2],
+    /// How high the joint starts and ends.
+    from: f64,
+    to: f64,
+    /// The angle between the panels inside the corner, in degrees.
+    angle: f64,
+    /// For each panel, how far its fingers reach past the inside corner and
+    /// how far it is cut back between them, measured along the panel. Or why
+    /// fingers cannot be cut here.
+    reach: Result<[(f64, f64); 2], String>,
+    /// The inside corner, from the bottom of the joint to its top.
+    line: [[f64; 3]; 2],
+}
+
+/// How far the fingers of two panels reach at a corner of `angle` degrees,
+/// and how far each panel is cut back between its fingers: both measured
+/// along the panel from where its inside face ends at the inside corner, for
+/// panels `t[0]` and `t[1]` thick. Parts come off a laser with square edges,
+/// so a corner that is not square cannot close completely. The rule is that
+/// nothing ever stands proud of the outside of the box:
+///
+/// - At a square corner or a wider one, each finger runs until its outer face
+///   reaches the outside corner, and the other panel is cut back just far
+///   enough to let it past. At 90 degrees that is a finger one thickness long
+///   and no cutting back: an ordinary finger joint.
+/// - At a sharper corner, each finger runs until its inside edge reaches the
+///   other panel's outer face. Running on to the outside corner would leave
+///   points standing out past the other panel.
+pub fn reach_at(angle: f64, t: [f64; 2]) -> Result<[(f64, f64); 2], String> {
+    if !(SHARPEST - 1e-6..=FLATTEST + 1e-6).contains(&angle) {
+        return Err(format!("They meet at {} degrees. Fingers are cut for corners from {SHARPEST} to {FLATTEST} degrees", (angle * 10.0).round() / 10.0));
+    }
+    let (sin, cos) = angle.to_radians().sin_cos();
+    // Within a millionth of square is square, so that a square corner between
+    // turned panels comes out exactly as one between squared-up panels does.
+    let cos = if cos.abs() <= TOLERANCE { 0.0 } else { cos };
+    let sin = if cos == 0.0 { 1.0 } else { sin };
+    let tip = |own: f64, other: f64| if cos <= 0.0 { (other + own * cos) / sin } else { other / sin };
+    let tips = [tip(t[0], t[1]), tip(t[1], t[0])];
+    // With panels of one thickness the shortest finger, at the flattest corner,
+    // is a little over a quarter of the thickness. A thicker panel shortens
+    // the thinner one's fingers further, down to nothing.
+    if tips.iter().any(|&tip| tip < 0.25 * t[0].min(t[1])) {
+        return Err("Their thicknesses are too different for fingers at this angle".into());
+    }
+    // A panel is cut back to clear the inside edge of the other's finger.
+    let back = |others_tip: f64| (others_tip * cos).min(0.0);
+    Ok([(tips[0], back(tips[1])), (tips[1], back(tips[0]))])
+}
+
+/// Every corner at which two upright panels meet end to end. Squared-up walls
+/// drawn the usual way, one running past the end of the other, do not: there
+/// the inside face of one ends on the outside face of the other.
+fn turns(p: &Part, q: &Part) -> Vec<Turn> {
+    let mut found = Vec::new();
+    let (Some(up), Some(uq)) = (p.upright, q.upright) else { return found };
+    /// An end edge of an upright panel: where it is seen from above on each
+    /// of the panel's faces, the face its outline is drawn on first; the way
+    /// the panel runs back from it; and how high it starts and ends.
+    struct End {
+        edge: usize,
+        faces: [[f64; 2]; 2],
+        back: [f64; 2],
+        low: f64,
+        high: f64,
+    }
+    let ends = |part: &Part, u: Upright| -> Vec<End> {
+        (0..part.edges.len())
+            .filter_map(|i| {
+                let side = part.edges[i]?.side;
+                let back = match side {
+                    Side::MaxX => [-u.x[0], -u.x[1]],
+                    Side::MinX => u.x,
+                    Side::MinY | Side::MaxY => return None,
+                };
+                let level = part.level(i);
+                let drawn = [u.origin[0] + u.x[0] * level, u.origin[1] + u.x[1] * level];
+                let far = [drawn[0] + u.out[0] * part.thickness, drawn[1] + u.out[1] * part.thickness];
+                let (low, high) = part.reach(i);
+                Some(End { edge: i, faces: [drawn, far], back, low: u.base + low, high: u.base + high })
+            })
+            .collect()
+    };
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let ends_of_q = ends(q, uq);
+    for End { edge: ep, faces: faces_p, back: back_p, low: low_p, high: high_p } in ends(p, up) {
+        for &End { edge: eq, faces: faces_q, back: back_q, low: low_q, high: high_q } in &ends_of_q {
+            let (from, to) = (low_p.max(low_q), high_p.min(high_q));
+            if to - from <= TOLERANCE {
+                continue;
+            }
+            // Which face of each ends on the line they share, if any do.
+            let shared = (0..2).flat_map(|a| (0..2).map(move |b| (a, b))).find(|&(a, b)| (faces_p[a][0] - faces_q[b][0]).hypot(faces_p[a][1] - faces_q[b][1]) <= TOLERANCE);
+            let Some((a, b)) = shared else { continue };
+            // It is the inside corner if each panel's thickness lies away from the other panel.
+            let across = |faces: [[f64; 2]; 2], near: usize| [faces[1 - near][0] - faces[near][0], faces[1 - near][1] - faces[near][1]];
+            if dot(across(faces_p, a), back_q) >= -TOLERANCE || dot(across(faces_q, b), back_p) >= -TOLERANCE {
+                continue;
+            }
+            let angle = dot(back_p, back_q).clamp(-1.0, 1.0).acos().to_degrees();
+            let corner = faces_p[a];
+            found.push(Turn {
+                ends: [ep, eq],
+                from,
+                to,
+                angle,
+                reach: reach_at(angle, [p.thickness, q.thickness]),
+                line: [[corner[0], corner[1], from], [corner[0], corner[1], to]],
+            });
+        }
+    }
+    found
+}
+
+/// What a corner between turned panels cuts into one of them: a finger in
+/// every second place up the joint, reaching `reach.0` past the inside
+/// corner, and the edge cut back by `reach.1` in the places between. The
+/// panel with `inner` fingers has them in the places that miss both ends.
+/// Each finger is narrower, and each gap wider, by half the panel's
+/// clearance, so that two panels of one material go together with the same
+/// room as at a square corner.
+fn fingers_at_a_turn(part: &Part, edge: usize, turn: &Turn, count: u32, inner: bool, reach: (f64, f64), fit: Fit) -> Vec<Feature> {
+    let base = part.upright.expect("only upright panels turn a corner").base;
+    let (from, to) = (turn.from - base, turn.to - base);
+    let width = (to - from) / f64::from(count);
+    let ease = part.clearance(fit) / 4.0;
+    let fingered = |place: u32| (place % 2 == 1) == inner;
+    // Where each place starts: the line between two places moves toward the finger.
+    let starts: Vec<f64> = (0..=count)
+        .map(|k| match k {
+            0 => from,
+            k if k == count => to,
+            k => from + width * f64::from(k) + if fingered(k) { ease } else { -ease },
+        })
+        .collect();
+    (0..count)
+        .filter_map(|k| {
+            let out = if fingered(k) { reach.0 } else { reach.1 };
+            (out.abs() > TOLERANCE).then_some(Feature { edge, from: starts[k as usize], to: starts[k as usize + 1], out })
+        })
+        .collect()
+}
+
+/// Whether any of these features would overlap one already on the panel.
+fn overlaps(part: &Part, new: &[Feature]) -> bool {
+    new.iter().any(|f| part.features.iter().any(|old| old.edge == f.edge && old.from < f.to - TOLERANCE && f.from < old.to - TOLERANCE))
 }
 
 /// The side of a panel that faces along a world axis, toward its high end or its low end.
@@ -736,13 +980,41 @@ fn shaped(part: &Part) -> Vec<[f64; 2]> {
             points.extend([at(level, first, 0.0), at(level, first, f.out), at(level, last, f.out), at(level, last, 0.0)]);
         }
     }
+    tidy(points)
+}
+
+/// Take out of a closed outline any point that repeats the one before it,
+/// and any point where the outline doubles straight back on itself. Features
+/// that touch each other, or reach a corner, leave both: a corner cut back by
+/// a joint would otherwise stay behind as a spike with no width.
+fn tidy(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    const SAME: f64 = 1e-9;
+    let mut i = 0;
+    // Each pass round with nothing to remove counts down to the end.
+    let mut clean = 0;
+    while points.len() > 3 && clean < points.len() {
+        let n = points.len();
+        let (a, b, c) = (points[(i + n - 1) % n], points[i % n], points[(i + 1) % n]);
+        let (ab, bc) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        let (before, after) = (ab[0].hypot(ab[1]), bc[0].hypot(bc[1]));
+        let repeats = after <= SAME;
+        let doubles_back = !repeats && before > SAME && (ab[0] * bc[1] - ab[1] * bc[0]).abs() <= SAME * before * after && ab[0] * bc[0] + ab[1] * bc[1] < 0.0;
+        if repeats || doubles_back {
+            points.remove(i % n);
+            i = (i % n + n - 1) % n.max(1);
+            clean = 0;
+        } else {
+            i = (i + 1) % n;
+            clean += 1;
+        }
+    }
     points
 }
 
 /// A panel as a part, if it is a rectangle squared up with the world's axes.
 fn slab(document: &Document, id: PanelId) -> Option<Part> {
     rect_of(document.sketch(document.panel(id)?.sketch)?)?;
-    part(document, id)
+    part(document, id).filter(|part| part.squared)
 }
 
 /// A panel as a part, if its outline closes and it is squared up with the world's axes.
@@ -755,7 +1027,26 @@ fn part(document: &Document, id: PanelId) -> Option<Part> {
         let k = (0..3).find(|&k| (v[k].abs() - 1.0).abs() <= TOLERANCE)?;
         (0..3).all(|i| i == k || v[i].abs() <= TOLERANCE).then_some((k, v[k].signum()))
     };
-    let (x, y, n) = (axis_of(plane.x_axis)?, axis_of(plane.y_axis)?, axis_of(plane.normal())?);
+    let squared = match (axis_of(plane.x_axis), axis_of(plane.y_axis), axis_of(plane.normal())) {
+        (Some(x), Some(y), Some(n)) => Some((x, y, n)),
+        _ => None,
+    };
+    let depth = match panel.thickness_side {
+        ThicknessSide::Positive => material.thickness,
+        ThicknessSide::Negative => -material.thickness,
+    };
+    // Upright: its own y is straight up, so its own x and its thickness lie flat.
+    let flat = |v: [f64; 3]| v[2].abs() <= TOLERANCE;
+    let normal = plane.normal();
+    let upright = (flat(plane.x_axis) && flat(normal) && (plane.y_axis[2] - 1.0).abs() <= TOLERANCE).then(|| Upright {
+        origin: [plane.origin[0], plane.origin[1]],
+        base: plane.origin[2],
+        x: [plane.x_axis[0], plane.x_axis[1]],
+        out: [normal[0] * depth.signum(), normal[1] * depth.signum()],
+    });
+    if squared.is_none() && upright.is_none() {
+        return None;
+    }
     let traced = traced(sketch).ok()?;
     // Start from the lowest corner, and the leftmost of those, so that the
     // same outline always comes out the same way round from the same place.
@@ -785,22 +1076,33 @@ fn part(document: &Document, id: PanelId) -> Option<Part> {
         min: [r.min[0].min(p[0]), r.min[1].min(p[1])],
         max: [r.max[0].max(p[0]), r.max[1].max(p[1])],
     });
-    let depth = match panel.thickness_side {
-        ThicknessSide::Positive => material.thickness,
-        ThicknessSide::Negative => -material.thickness,
-    };
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for (px, py, pz) in [(extent.min[0], extent.min[1], 0.0), (extent.max[0], extent.max[1], depth)] {
-        let mut point = plane.origin;
-        point[x.0] += x.1 * px;
-        point[y.0] += y.1 * py;
-        point[n.0] += n.1 * pz;
-        for k in 0..3 {
-            lo[k] = lo[k].min(point[k]);
-            hi[k] = hi[k].max(point[k]);
+    match squared {
+        Some((x, y, n)) => {
+            for (px, py, pz) in [(extent.min[0], extent.min[1], 0.0), (extent.max[0], extent.max[1], depth)] {
+                let mut point = plane.origin;
+                point[x.0] += x.1 * px;
+                point[y.0] += y.1 * py;
+                point[n.0] += n.1 * pz;
+                for k in 0..3 {
+                    lo[k] = lo[k].min(point[k]);
+                    hi[k] = hi[k].max(point[k]);
+                }
+            }
+        }
+        // Turned, the box it fits in has to be found from all eight corners.
+        None => {
+            for (px, py, pz) in [extent.min[0], extent.max[0]].into_iter().flat_map(|px| [extent.min[1], extent.max[1]].into_iter().flat_map(move |py| [0.0, depth].map(|pz| (px, py, pz)))) {
+                for k in 0..3 {
+                    let at = plane.origin[k] + plane.x_axis[k] * px + plane.y_axis[k] * py + normal[k] * pz;
+                    lo[k] = lo[k].min(at);
+                    hi[k] = hi[k].max(at);
+                }
+            }
         }
     }
+    let (x, y, n) = squared.unwrap_or(((0, 1.0), (1, 1.0), (2, 1.0)));
     Some(Part {
         id,
         name: panel.name.clone(),
@@ -812,9 +1114,11 @@ fn part(document: &Document, id: PanelId) -> Option<Part> {
         clearances: [Fit::Press, Fit::Snug, Fit::Loose].map(|fit| material.clearance(fit)),
         lo,
         hi,
+        squared: squared.is_some(),
         normal: n.0,
         axes: [x, y],
         origin: plane.origin,
+        upright,
         features: Vec::new(),
         slots: Vec::new(),
     })
@@ -1834,5 +2138,233 @@ mod tests {
         let built = build(&made.document);
         assert_eq!((built.joints[0].meeting, built.joints[0].kind), (Meeting::Cross, Made::Butt));
         assert_eq!(built.joints[0].problem.as_deref(), Some("One of them does not have a straight edge to slot where they cross"));
+    }
+
+    /// Two walls 40 mm high meeting at an angle, as the test corners are made:
+    /// wall A runs up to the inside corner at the origin, wall B away from it.
+    fn turned_corner(angle: f64, turned: f64, thickness: f64, clearance: f64) -> Handmade {
+        use crate::sample::{TestCorner, test_corners};
+        let corner = TestCorner { angle, length: 50.0, marks: 0, turned };
+        Handmade { document: test_corners(&[corner], 40.0, thickness, 0.0, clearance).unwrap().document().clone() }
+    }
+
+    /// A panel's jointed outline as points in space, on the face it is drawn on.
+    fn in_space(made: &Handmade, built: &Built, name: &str) -> Vec<[f64; 3]> {
+        let panel = made.document.panels.iter().find(|p| p.name == name).unwrap();
+        let plane = made.document.sketch(panel.sketch).unwrap().plane;
+        let outline = built.outline(panel.id).unwrap().as_ref().unwrap();
+        outline.outer.iter().map(|p| [0, 1, 2].map(|k| plane.origin[k] + plane.x_axis[k] * p[0] + plane.y_axis[k] * p[1])).collect()
+    }
+
+    #[test]
+    fn how_far_fingers_reach_at_a_corner_follows_from_its_angle() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        // Square: a finger one thickness long and no cutting back, as at any finger joint.
+        assert_eq!(reach_at(90.0, [3.0, 3.0]), Ok([(3.0, 0.0), (3.0, 0.0)]));
+        assert_eq!(reach_at(90.0, [3.0, 6.0]), Ok([(6.0, 0.0), (3.0, 0.0)]), "each finger is as long as the other panel is thick");
+        // A six-sided box: fingers reach the outside corner, t × tan 30°, and
+        // each wall is cut back by half of that between them.
+        let [(tip, back), other] = reach_at(120.0, [3.0, 3.0]).unwrap();
+        assert!(near(tip, 3.0 * 30f64.to_radians().tan()) && near(back, -tip / 2.0) && other == (tip, back), "{tip} {back}");
+        // A three-sided box: fingers stop at the other wall's outside face, t ÷ sin 60°.
+        let [(tip, back), _] = reach_at(60.0, [3.0, 3.0]).unwrap();
+        assert!(near(tip, 3.0 / 60f64.to_radians().sin()) && back == 0.0);
+        // The flattest corner, a twelve-sided box's, still has fingers.
+        assert!(reach_at(150.0, [3.0, 3.0]).unwrap()[0].0 > 0.75);
+        // Outside the range, and with one wall far thicker than the other, there are none.
+        assert!(reach_at(59.0, [3.0, 3.0]).unwrap_err().contains("from 60 to 150 degrees"));
+        assert!(reach_at(151.0, [3.0, 3.0]).unwrap_err().contains("They meet at 151 degrees"));
+        assert!(reach_at(150.0, [9.0, 3.0]).unwrap_err().contains("too different"));
+        // Either side of square the reach changes smoothly: no jump in a part's size.
+        let just = |angle: f64| reach_at(angle, [3.0, 4.5]).unwrap();
+        for (a, b) in just(89.999).into_iter().zip(just(90.001)) {
+            assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn walls_turned_to_each_other_are_finger_jointed_at_every_polygon_angle() {
+        // The corner of every regular box from three sides to twelve.
+        for sides in 3..=12 {
+            let angle = 180.0 - 360.0 / f64::from(sides);
+            for (thickness, turned) in [(1.5, 0.0), (3.0, 0.0), (3.0, 17.0), (4.3, 211.0), (6.0, 0.0)] {
+                let made = turned_corner(angle, turned, thickness, 0.0);
+                let built = build(&made.document);
+                let what = format!("{sides} sides, {thickness} mm, turned {turned}");
+                assert_eq!(built.joints.len(), 1, "{what}");
+                let joint = &built.joints[0];
+                assert_eq!((joint.meeting, joint.kind, joint.problem.as_deref()), (Meeting::Corner, Made::Finger, None), "{what}");
+                assert!((joint.angle - angle).abs() < 1e-9 && joint.length == 40.0 && joint.finger_count % 2 == 1, "{what}");
+                assert!(joint.edges.iter().all(Option::is_some));
+                // The joint's line is the inside corner, which these are built round at the origin.
+                assert!(joint.line[0].iter().chain(&joint.line[1][..2]).all(|v| v.abs() < 1e-9) && joint.line[1][2] == 40.0, "{what}");
+
+                // Seen from above, with the corner turned back: wall A lies along
+                // x up to the corner, its outside face at y = -t.
+                let (sin, cos) = (-turned).to_radians().sin_cos();
+                let above = |p: &[f64; 3]| [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos];
+                let (s, c) = angle.to_radians().sin_cos();
+                // How far a point is outside wall B's inside face, and along B past the corner.
+                let off_b = |p: [f64; 2]| p[0] * s + p[1] * c;
+                let (a, b) = (in_space(&made, &built, &format!("{}° wall A", (angle * 10.0).round() / 10.0)), in_space(&made, &built, &format!("{}° wall B", (angle * 10.0).round() / 10.0)));
+                // Nothing stands proud: no part of A passes B's outside face, nor of B passes A's.
+                // (A's outline is on its inside face; its outside face is t further out.)
+                for p in a.iter().map(above) {
+                    assert!(off_b(p) <= thickness + 1e-9 && off_b([p[0], p[1] - thickness]) <= thickness + 1e-9, "{what}: A stands {} proud of B", off_b(p) - thickness);
+                }
+                for p in b.iter().map(above) {
+                    let far = [p[0] + s * thickness, p[1] + c * thickness];
+                    assert!(p[1] >= -thickness - 1e-9 && far[1] >= -thickness - 1e-9, "{what}: B stands {} proud of A", -thickness - p[1].min(far[1]));
+                }
+                // The fingers come right to the outside: at a square corner or a
+                // wider one, A's reach the outside corner itself; at a sharper one
+                // their inside edge reaches B's outside face.
+                let furthest = a.iter().map(above).map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+                let expected = if angle >= 90.0 - 1e-9 { thickness * (1.0 + c) / s } else { thickness / s };
+                assert!((furthest - expected).abs() < 1e-9, "{what}: A's fingers reach {furthest}, not {expected}");
+                // And the two never fill the same space.
+                let size = 4.0 * thickness;
+                let (mut x, mut both, mut some) = (-size, 0, 0);
+                while x < size {
+                    let mut y = -size;
+                    while y < size {
+                        let mut z = 0.31;
+                        while z < 40.0 {
+                            let (sin, cos) = turned.to_radians().sin_cos();
+                            let (_, jointed) = made.filled(&built, [x * cos - y * sin, x * sin + y * cos, z]);
+                            both += usize::from(jointed > 1);
+                            some += usize::from(jointed == 1);
+                            z += 0.97;
+                        }
+                        y += thickness * 0.173;
+                    }
+                    x += thickness * 0.171;
+                }
+                assert!(some > 1000 && both == 0, "{what}: {both} points filled twice");
+            }
+        }
+    }
+
+    #[test]
+    fn at_a_wide_corner_one_wall_or_the_other_fills_the_outside_corner_all_the_way_up() {
+        for angle in [90.0, 108.0, 120.0, 135.0, 150.0] {
+            let t = 3.0;
+            let made = turned_corner(angle, 0.0, t, 0.0);
+            let built = build(&made.document);
+            let (s, c) = angle.to_radians().sin_cos();
+            // The outside corner, and a point a hair inside it toward the inside corner.
+            let outside = [t * (1.0 + c) / s, -t];
+            let just_inside = [outside[0] * 0.98, outside[1] * 0.98];
+            let count = built.joints[0].finger_count;
+            let height = 40.0 / f64::from(count);
+            for place in 0..count {
+                let z = height * (f64::from(place) + 0.5);
+                assert_eq!(made.filled(&built, [just_inside[0], just_inside[1], z]).1, 1, "{angle}°, finger {place}");
+            }
+            assert_eq!(built.joints[0].names[0], format!("{angle}° wall A"));
+        }
+    }
+
+    #[test]
+    fn a_square_corner_between_turned_walls_is_cut_like_any_finger_joint() {
+        let finger = |turned: f64| {
+            let made = turned_corner(90.0, turned, 3.0, 0.0);
+            let built = build(&made.document);
+            assert_eq!(built.joints[0].angle, 90.0);
+            [0, 1].map(|k| built.outline(made.document.panels[k].id).unwrap().as_ref().unwrap().outer.clone())
+        };
+        // Wall A, 50 × 40 with fingers in the two places that miss both ends,
+        // each 3 mm long; wall B has the other three. Nothing is cut back.
+        let squared = finger(0.0);
+        assert_eq!(squared[0], [[0.0, 0.0], [50.0, 0.0], [50.0, 8.0], [53.0, 8.0], [53.0, 16.0], [50.0, 16.0], [50.0, 24.0], [53.0, 24.0], [53.0, 32.0], [50.0, 32.0], [50.0, 40.0], [0.0, 40.0]]);
+        assert_eq!(squared[1].iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), -3.0);
+        // Turned on the ground, the same parts come out, to the last digit that turning leaves.
+        for turned in [30.0, 45.0, 123.0] {
+            for (a, b) in finger(turned).iter().flatten().zip(squared.iter().flatten()) {
+                assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "turned {turned}: {a:?} against {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_turned_corner_takes_the_users_choice_of_joint_fingers_and_fit() {
+        use crate::model::{Joint, JointEnd};
+        let outline_of = |made: &Handmade, k: usize| build(&made.document).outline(made.document.panels[k].id).unwrap().as_ref().unwrap().outer.clone();
+        let chosen = |first: usize, kind: JointKind, count: Option<u32>, fit: Fit, clearance: f64| {
+            let mut made = turned_corner(120.0, 0.0, 3.0, clearance);
+            let (a, b) = (made.document.panels[first].id, made.document.panels[1 - first].id);
+            let id = crate::id::JointId(made.document.allocate_id());
+            made.document.joints.push(Joint { id, a: JointEnd { panel: a, edge: None }, b: JointEnd { panel: b, edge: None }, kind, finger_width: None, finger_count: count, fit });
+            made.document.validate().unwrap();
+            made
+        };
+        // A butt joint leaves both walls as drawn.
+        let made = chosen(0, JointKind::Butt, None, Fit::Snug, 0.0);
+        let built = build(&made.document);
+        assert_eq!((built.joints[0].kind, built.joints[0].chosen, built.joints[0].problem.as_deref()), (Made::Butt, true, None));
+        assert_eq!(outline_of(&made, 0).len(), 4);
+        // A count is kept, and naming wall B first gives it the fingers that miss both ends.
+        let made = chosen(1, JointKind::Finger, Some(7), Fit::Snug, 0.0);
+        let built = build(&made.document);
+        assert_eq!((built.joints[0].finger_count, built.joints[0].names[0].as_str()), (7, "120° wall B"));
+        // Wall A now has a finger at each end, so its end is not cut back there.
+        let a = outline_of(&made, 0);
+        let reach = 3.0 * 30f64.to_radians().tan();
+        assert!(a.iter().any(|p| (p[0] - 50.0 - reach).abs() < 1e-9 && p[1] == 0.0) && a.iter().any(|p| (p[0] - 50.0 - reach).abs() < 1e-9 && p[1] == 40.0));
+        // With 0.2 mm of clearance each finger is 0.1 mm narrower than its place
+        // and each gap 0.1 mm wider, a quarter of the clearance at each side.
+        let made = chosen(0, JointKind::Finger, Some(5), Fit::Snug, 0.2);
+        let a = outline_of(&made, 0);
+        let tips: Vec<f64> = a.iter().filter(|p| (p[0] - 50.0 - reach).abs() < 1e-9).map(|p| p[1]).collect();
+        assert_eq!(tips.len(), 4);
+        assert!(tips.iter().zip([8.05, 15.95, 24.05, 31.95]).all(|(got, want)| (got - want).abs() < 1e-12), "{tips:?}");
+        // A loose fit is the material's loose clearance: wider gaps again.
+        let made = chosen(0, JointKind::Finger, Some(5), Fit::Loose, 0.2);
+        let loose: Vec<f64> = outline_of(&made, 0).iter().filter(|p| (p[0] - 50.0 - reach).abs() < 1e-9).map(|p| p[1]).collect();
+        assert!((loose[0] - 8.0625).abs() < 1e-12, "{loose:?}");
+    }
+
+    #[test]
+    fn a_wall_cut_back_at_a_corner_has_no_spike_left_where_its_corner_was() {
+        // Wall A at a six-sided box's corner is cut back at the bottom and top of
+        // its end. Its bottom edge must stop where the cut starts, not run on to
+        // the old corner and back.
+        let made = turned_corner(120.0, 0.0, 3.0, 0.0);
+        let built = build(&made.document);
+        let a = &built.outline(made.document.panels[0].id).unwrap().as_ref().unwrap().outer;
+        let back = 50.0 - 3.0 * 30f64.to_radians().tan() / 2.0;
+        assert!((a[1][0] - back).abs() < 1e-12 && a[1][1] == 0.0, "{a:?}");
+        assert!(!a.contains(&[50.0, 0.0]) && !a.contains(&[50.0, 40.0]), "{a:?}");
+        // No point repeats and the outline never doubles back on itself.
+        for i in 0..a.len() {
+            let (p, q, r) = (a[i], a[(i + 1) % a.len()], a[(i + 2) % a.len()]);
+            let (u, v) = ([q[0] - p[0], q[1] - p[1]], [r[0] - q[0], r[1] - q[1]]);
+            assert!(u[0].hypot(u[1]) > 1e-9, "a point repeats at {q:?}");
+            assert!((u[0] * v[1] - u[1] * v[0]).abs() > 1e-9 || u[0] * v[0] + u[1] * v[1] > 0.0, "the outline doubles back at {q:?}");
+        }
+        // It still encloses what it should: the wall, less what was cut back, plus two fingers.
+        let (tip, cut) = (3.0 * 30f64.to_radians().tan(), 3.0 * 30f64.to_radians().tan() / 2.0);
+        assert!((crate::outline::signed_area(a) - (50.0 * 40.0 + 2.0 * 8.0 * tip - 3.0 * 8.0 * cut)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn walls_of_different_heights_are_jointed_only_as_high_as_both_reach() {
+        let mut made = turned_corner(120.0, 0.0, 3.0, 0.0);
+        // Lower wall B to 25 mm.
+        let sketch = made.document.panels[1].sketch;
+        for entity in &mut made.document.sketches.iter_mut().find(|s| s.id == sketch).unwrap().entities {
+            if let Shape::Line { from, to } = &mut entity.shape {
+                for p in [from, to] {
+                    if p[1] == 40.0 {
+                        p[1] = 25.0;
+                    }
+                }
+            }
+        }
+        let built = build(&made.document);
+        assert_eq!((built.joints[0].length, built.joints[0].kind, built.joints[0].finger_count), (25.0, Made::Finger, 3));
+        // Above the joint the taller wall's end is as drawn.
+        let a = &built.outline(made.document.panels[0].id).unwrap().as_ref().unwrap().outer;
+        assert!(a.contains(&[50.0, 40.0]) && a.contains(&[50.0, 25.0]), "{a:?}");
     }
 }

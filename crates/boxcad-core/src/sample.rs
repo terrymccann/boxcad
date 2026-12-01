@@ -113,3 +113,82 @@ pub fn recut(history: &mut History, floor: Option<f64>, dividers: Option<f64>) -
     }
     Ok(())
 }
+
+/// One corner to cut and try: two short walls that meet at an angle, and a
+/// flat gauge with the same angle to hold inside the corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TestCorner {
+    /// The angle between the walls, in degrees, measured inside the corner.
+    pub angle: f64,
+    /// How long each wall is drawn, along its inside face, in mm.
+    pub length: f64,
+    /// How many small round holes mark each of its three pieces, so that the
+    /// pieces of several corners can be told apart off the laser.
+    pub marks: u32,
+    /// How far the whole corner is turned on the ground, in degrees. Turned
+    /// by nothing, one of its walls is squared up with the world's axes.
+    pub turned: f64,
+}
+
+/// The corners a polygon box can have, each as a pair of walls `height` high
+/// with a gauge beside it, set out in a row. `clearance` is the room a snug
+/// joint is given in this material.
+pub fn test_corners(corners: &[TestCorner], height: f64, thickness: f64, kerf: f64, clearance: f64) -> Result<History, EditError> {
+    use crate::model::{Entity, Shape};
+    let mut history = History::new(Document::new("Test corners"));
+    let material = Material {
+        id: MaterialId(history.allocate_id()),
+        name: "Birch ply".into(),
+        thickness,
+        kerf,
+        sheet: SheetSize { width: 600.0, length: 400.0 },
+        grain: Grain::None,
+        joint_clearance: clearance,
+        press_clearance: clearance - 0.05,
+        loose_clearance: clearance + 0.05,
+    };
+    let material_id = material.id;
+    history.apply("Add material", Edit::add(Item::Material(material)))?;
+
+    let add = |history: &mut History, name: String, plane: Plane, shapes: Vec<Shape>| -> Result<PanelId, EditError> {
+        let sketch = SketchId(history.allocate_id());
+        let entities = shapes.into_iter().map(|shape| Entity { id: EntityId(history.allocate_id()), shape }).collect();
+        let outline = Sketch { id: sketch, name: format!("{name} outline"), plane, entities };
+        let panel = Panel { id: PanelId(history.allocate_id()), name: name.clone(), sketch, material: material_id, thickness_side: ThicknessSide::Positive };
+        let id = panel.id;
+        history.apply(format!("Add {name}"), Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(panel))]))?;
+        Ok(id)
+    };
+    let closed = |corners: &[[f64; 2]]| (0..corners.len()).map(|i| Shape::Line { from: corners[i], to: corners[(i + 1) % corners.len()] }).collect::<Vec<_>>();
+
+    let longest = corners.iter().map(|c| c.length).fold(0.0, f64::max);
+    for (k, corner) in corners.iter().enumerate() {
+        let label = format!("{}°", (corner.angle * 10.0).round() / 10.0);
+        // The inside corner of this pair, on the ground.
+        let at = [0.0, k as f64 * (2.0 * longest + 40.0)];
+        let (sin, cos) = corner.turned.to_radians().sin_cos();
+        let turned = |v: [f64; 2]| [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos];
+        let upright = |origin: [f64; 2], x: [f64; 2]| Plane { origin: [origin[0], origin[1], 0.0], x_axis: [x[0], x[1], 0.0], y_axis: [0.0, 0.0, 1.0] };
+        // Holes in a row at half height, clear of the end that is jointed.
+        let wall = |holes_from: f64, step: f64| {
+            let mut shapes = closed(&[[0.0, 0.0], [corner.length, 0.0], [corner.length, height], [0.0, height]]);
+            shapes.extend((0..corner.marks).map(|m| Shape::Circle { center: [holes_from + step * f64::from(m), height / 2.0], radius: 1.5 }));
+            shapes
+        };
+        // The first wall runs up to the corner, with the inside of the corner
+        // on its left. Its outline is drawn on its inside face.
+        let along = turned([1.0, 0.0]);
+        let start = [at[0] - along[0] * corner.length, at[1] - along[1] * corner.length];
+        add(&mut history, format!("{label} wall A"), upright(start, along), wall(10.0, 6.0))?;
+        // The second runs away from the corner, at the angle to the first.
+        let (s, c) = corner.angle.to_radians().sin_cos();
+        add(&mut history, format!("{label} wall B"), upright(at, turned([-c, s])), wall(corner.length - 10.0, -6.0))?;
+        // The gauge: a triangle with the corner's angle at its point, lying flat beside them.
+        let leg = 40.0;
+        let mut gauge = closed(&[[0.0, 0.0], [leg, 0.0], [leg * c, leg * s]]);
+        gauge.extend((0..corner.marks).map(|m| Shape::Circle { center: [8.0 + 4.5 * f64::from(m), 4.0], radius: 1.2 }));
+        let beside = Plane { origin: [at[0] + longest + 60.0, at[1], 0.0], ..Plane::ground() };
+        add(&mut history, format!("{label} gauge"), beside, gauge)?;
+    }
+    Ok(history)
+}
