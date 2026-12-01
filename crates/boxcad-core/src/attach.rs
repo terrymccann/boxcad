@@ -7,6 +7,10 @@
 //! front and back edges run the floor's full width; walls on the left and
 //! right edges fit between whichever of those are there.
 //!
+//! A box's overall height holds. When a floor gets thicker or thinner, the
+//! walls standing on it, and the dividers between them, get shorter or taller
+//! by the same amount, so their tops stay where they were; see [`hold_height`].
+//!
 //! The rule only works one way: the floor leads and the walls follow. A change
 //! made to an attached wall is turned into a change to the floor first; see
 //! [`floor_side_moved_by`].
@@ -24,6 +28,8 @@ pub enum AttachError {
     FloorTooSmall,
     #[error("There would be no room left for a divider")]
     NoRoomForDivider,
+    #[error("The floor would be as thick as the box is tall. Make the box taller first")]
+    FloorTooThick,
 }
 
 /// A floor an attachment can work with: a rectangle lying level, drawn with
@@ -101,6 +107,60 @@ pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> 
             if side == Side::MinX { (Plane::facing_side(x0), rect, Positive) } else { (Plane::facing_side(x1), rect, Negative) }
         }
     })
+}
+
+/// The edits that keep each box as tall as it was when a floor's thickness
+/// has changed between `before` and `after`: every wall standing on that
+/// floor, and every divider between such walls, has its top edge brought down
+/// by as much as the floor's upper face rose, or up by as much as it fell.
+/// [`settle`] then stands them on the floor at their new heights.
+///
+/// A floor that only moved, or changed size, is not a change of thickness and
+/// is left to `settle` alone.
+pub fn hold_height(before: &Document, after: &Document) -> Result<Vec<Edit>, AttachError> {
+    // How far each floor's upper face rose because the floor itself got thicker.
+    let rise_of = |floor: PanelId| {
+        let (was, is) = (floor_depth(before, floor)?, floor_depth(after, floor)?);
+        let thickens_upward = |d: &Document| d.panel(floor).map(|p| p.thickness_side) == Some(ThicknessSide::Positive);
+        ((was - is).abs() > 1e-12 && thickens_upward(before) && thickens_upward(after)).then_some(is - was)
+    };
+    // The walls on those floors, then the dividers between panels already found.
+    let mut rises: Vec<(PanelId, f64)> = Vec::new();
+    for attachment in &after.attachments {
+        if let Some(rise) = rise_of(attachment.to) {
+            rises.push((attachment.panel, rise));
+        }
+    }
+    for _ in 0..after.spans.len() {
+        let mut found = false;
+        for span in &after.spans {
+            let known = |id: PanelId| rises.iter().find(|(panel, _)| *panel == id).map(|(_, rise)| *rise);
+            if known(span.panel).is_some() {
+                continue;
+            }
+            if let Some(rise) = span.between.iter().find_map(|&side| known(side)) {
+                rises.push((span.panel, rise));
+                found = true;
+            }
+        }
+        if !found {
+            break;
+        }
+    }
+    let mut edits = Vec::new();
+    for (id, rise) in rises {
+        let Some(panel) = after.panel(id) else { continue };
+        let Some(sketch) = after.sketch(panel.sketch) else { continue };
+        let Some(now) = rect_of(sketch) else { continue };
+        if now.length() - rise <= 0.0 {
+            return Err(AttachError::FloorTooThick);
+        }
+        let shorter = Rect { min: now.min, max: [now.max[0], now.max[1] - rise] };
+        if let Some(reshaped) = reshaped(sketch, shorter) {
+            edits.push(Edit::Replace(Item::Sketch(reshaped)));
+        }
+    }
+    Ok(edits)
 }
 
 /// The edits that put every attached wall and divider back where it belongs.
