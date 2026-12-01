@@ -1,6 +1,7 @@
 //! Turns a sketch's lines, arcs and circles into closed outlines: the boundary
 //! of a panel and any holes in it.
 
+use crate::id::EntityId;
 use crate::model::{Shape, Sketch};
 
 /// Ends closer than this, in millimeters, count as the same point.
@@ -27,26 +28,56 @@ pub enum OutlineError {
     Branch { sketch: String, x: f64, y: f64 },
 }
 
+/// One corner of a traced outline, and the drawn line that leaves it, if the
+/// stretch from this corner to the next is a line and not part of a curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Corner {
+    pub at: [f64; 2],
+    pub edge: Option<EntityId>,
+}
+
+/// A sketch's outline with each straight side still knowing which drawn line
+/// it is, so that whatever is cut into a side can be tied to that line's id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Traced {
+    /// The outside edge, counter-clockwise, without a repeated closing point.
+    pub outer: Vec<Corner>,
+    /// Holes inside it, each clockwise.
+    pub holes: Vec<Vec<[f64; 2]>>,
+}
+
 /// The closed outline a sketch describes. The loop enclosing the most area is
 /// the outside edge and every other loop is a hole.
 pub fn outline(sketch: &Sketch) -> Result<Outline, OutlineError> {
+    let traced = traced(sketch)?;
+    Ok(Outline { outer: traced.outer.iter().map(|corner| corner.at).collect(), holes: traced.holes })
+}
+
+/// As [`outline`], keeping the id of the line each straight side was drawn as.
+pub fn traced(sketch: &Sketch) -> Result<Traced, OutlineError> {
     let mut loops = closed_loops(sketch)?;
     if loops.is_empty() {
         return Err(OutlineError::Empty(sketch.name.clone()));
     }
     let largest = (0..loops.len())
-        .max_by(|&a, &b| signed_area(&loops[a]).abs().total_cmp(&signed_area(&loops[b]).abs()))
+        .max_by(|&a, &b| signed_area(&loops[a].points).abs().total_cmp(&signed_area(&loops[b].points).abs()))
         .expect("there is at least one loop");
     let mut outer = loops.swap_remove(largest);
-    if signed_area(&outer) < 0.0 {
-        outer.reverse();
+    if signed_area(&outer.points) < 0.0 {
+        // Turned round, the stretch that left a point now arrives at it: the
+        // one leaving it is the one that used to lead to the point before.
+        outer.points.reverse();
+        outer.edges.reverse();
+        outer.edges.rotate_left(1);
     }
-    for hole in &mut loops {
+    let mut holes: Vec<Vec<[f64; 2]>> = loops.into_iter().map(|l| l.points).collect();
+    for hole in &mut holes {
         if signed_area(hole) > 0.0 {
             hole.reverse();
         }
     }
-    Ok(Outline { outer, holes: loops })
+    let outer = outer.points.into_iter().zip(outer.edges).map(|(at, edge)| Corner { at, edge }).collect();
+    Ok(Traced { outer, holes })
 }
 
 /// Area of a polygon: positive when its points run counter-clockwise.
@@ -64,26 +95,35 @@ pub fn signed_area(points: &[[f64; 2]]) -> f64 {
 /// One line or arc as a run of points from its start to its end, both included.
 struct Run {
     points: Vec<[f64; 2]>,
+    /// The line's id, if this is a line.
+    line: Option<EntityId>,
     used: bool,
 }
 
-fn closed_loops(sketch: &Sketch) -> Result<Vec<Vec<[f64; 2]>>, OutlineError> {
+/// A closed loop of points, and for each point the line that leaves it.
+struct Loop {
+    points: Vec<[f64; 2]>,
+    edges: Vec<Option<EntityId>>,
+}
+
+fn closed_loops(sketch: &Sketch) -> Result<Vec<Loop>, OutlineError> {
     let mut loops = Vec::new();
     let mut runs = Vec::new();
     for entity in &sketch.entities {
         match entity.shape {
-            Shape::Line { from, to } => runs.push(Run { points: vec![from, to], used: false }),
+            Shape::Line { from, to } => runs.push(Run { points: vec![from, to], line: Some(entity.id), used: false }),
             Shape::Arc { center, radius, start_angle, end_angle } => {
                 let sweep = match (end_angle - start_angle).rem_euclid(360.0) {
                     0.0 => 360.0,
                     partial => partial,
                 };
-                runs.push(Run { points: arc_points(center, radius, start_angle, sweep), used: false });
+                runs.push(Run { points: arc_points(center, radius, start_angle, sweep), line: None, used: false });
             }
             Shape::Circle { center, radius } => {
                 let mut points = arc_points(center, radius, 0.0, 360.0);
                 points.pop();
-                loops.push(points);
+                let edges = vec![None; points.len()];
+                loops.push(Loop { points, edges });
             }
         }
     }
@@ -95,6 +135,8 @@ fn closed_loops(sketch: &Sketch) -> Result<Vec<Vec<[f64; 2]>>, OutlineError> {
         }
         runs[first].used = true;
         let mut path = runs[first].points.clone();
+        // One entry for each stretch between two points of the path.
+        let mut edges = vec![runs[first].line; path.len() - 1];
         let start = path[0];
         loop {
             let end = *path.last().expect("a run has at least two points");
@@ -121,10 +163,11 @@ fn closed_loops(sketch: &Sketch) -> Result<Vec<Vec<[f64; 2]>>, OutlineError> {
                     } else {
                         path.extend(runs[i].points.iter());
                     }
+                    edges.extend(std::iter::repeat_n(runs[i].line, runs[i].points.len() - 1));
                 }
                 None if near(end, start) && path.len() > 3 => {
                     path.pop();
-                    loops.push(path);
+                    loops.push(Loop { points: path, edges });
                     break;
                 }
                 None => {
@@ -156,7 +199,7 @@ fn arc_points(center: [f64; 2], radius: f64, start_angle: f64, sweep: f64) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::{EntityId, SketchId};
+    use crate::id::SketchId;
     use crate::model::{Entity, Plane};
 
     fn sketch(shapes: Vec<Shape>) -> Sketch {
@@ -192,6 +235,42 @@ mod tests {
         let o = outline(&sketch(shapes)).unwrap();
         assert_eq!(o.outer.len(), 4);
         assert!((signed_area(&o.outer) - 1500.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn each_straight_side_knows_the_line_it_was_drawn_as_whichever_way_it_was_drawn() {
+        // Ids are 2, 3, 4, 5 for the bottom, right, top and left sides.
+        let drawn = sketch(rectangle(0.0, 0.0, 50.0, 30.0));
+        let side_of = |traced: &Traced| -> Vec<(EntityId, [f64; 2], [f64; 2])> {
+            let n = traced.outer.len();
+            (0..n).map(|i| (traced.outer[i].edge.unwrap(), traced.outer[i].at, traced.outer[(i + 1) % n].at)).collect()
+        };
+        let ends = |shape: &Shape| match shape {
+            Shape::Line { from, to } => [*from, *to],
+            _ => unreachable!(),
+        };
+        let mut clockwise = drawn.clone();
+        clockwise.entities.reverse();
+        for entity in &mut clockwise.entities {
+            if let Shape::Line { from, to } = &mut entity.shape {
+                std::mem::swap(from, to);
+            }
+        }
+        for sketch in [&drawn, &clockwise] {
+            let traced = traced(sketch).unwrap();
+            assert!(signed_area(&traced.outer.iter().map(|c| c.at).collect::<Vec<_>>()) > 0.0);
+            for (id, a, b) in side_of(&traced) {
+                let mut line = ends(&drawn.entities.iter().find(|e| e.id == id).unwrap().shape);
+                let mut side = [a, b];
+                line.sort_by(|p, q| p.partial_cmp(q).unwrap());
+                side.sort_by(|p, q| p.partial_cmp(q).unwrap());
+                assert_eq!(line, side, "side {id:?}");
+            }
+        }
+        // A curve's stretches belong to no line.
+        let mut round = rectangle(0.0, 0.0, 80.0, 80.0);
+        round.push(Shape::Circle { center: [40.0, 40.0], radius: 10.0 });
+        assert_eq!(traced(&sketch(round)).unwrap().outer.iter().filter(|c| c.edge.is_some()).count(), 4);
     }
 
     #[test]

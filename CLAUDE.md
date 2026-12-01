@@ -37,6 +37,7 @@ ui/                   TypeScript and Three.js interface
 .github/workflows/    CI, release and publish
 scripts/bump.sh       sets the version everywhere
 scripts/shots/        helpers for checking the interface in a headless browser
+scripts/sweep.sh      the 900-box sweep, and sweep-baseline.txt, the record it is checked against
 docs/                 user guide notes, and how a release is made
 ```
 
