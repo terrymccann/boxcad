@@ -31,9 +31,16 @@ npm run build
 
 ```
 cargo run -p boxcad-cli -- sample panel.boxcad    # write a one-panel project
-cargo run -p boxcad-cli -- info panel.boxcad      # open it, check it, list its contents
-cargo run -p boxcad-cli -- export panel.boxcad panel.svg     # or panel.lbrn2: files a laser can cut
+cargo run -p boxcad-cli -- box tray.boxcad --width 240 --length 160 --height 60 --dividers 2 --crossing 1
+                                                  # a box, with dividers each way; --floor-thickness and
+                                                  # --divider-thickness cut those from a second material
+cargo run -p boxcad-cli -- info tray.boxcad       # open it, check it, list its panels, joints and warnings
+cargo run -p boxcad-cli -- export tray.boxcad tray.svg       # or tray.lbrn2: one file per sheet, ready to cut;
+                                                              # --bed 400x300 lays parts out for a laser bed
+cargo run -p boxcad-cli -- fit-test strip.svg --thickness 3  # the fit test strip for a material that thick
 ```
+
+`cargo run -p boxcad-cli -- help` lists every command and option.
 
 To work on the interface in a web browser, with the real core behind it:
 
@@ -42,7 +49,13 @@ cargo run -p boxcad-cli -- serve    # in one Terminal window
 npm run dev                         # in another, then open http://localhost:5174
 ```
 
+`scripts/shots/` has helpers for checking the interface this way in a headless
+browser and taking screenshots; its README says how.
+
 A project is a `.boxcad` file: versioned JSON that describes the design.
+
+What each feature does, in the words the user guide will use, is in
+`docs/user-guide-notes.md`.
 
 ## Licenses
 
