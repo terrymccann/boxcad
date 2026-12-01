@@ -1229,11 +1229,16 @@ impl History {
     fn commit(&mut self, label: &str, stroke: Option<ItemId>, edit: Edit) -> Result<(), EditError> {
         let mut after = self.document().clone();
         after.apply(edit.clone())?;
+        // A floor that got thicker or thinner takes it out of its walls, so the box stays as tall.
+        let held = crate::attach::hold_height(self.document(), &after)?;
+        for change in &held {
+            after.apply(change.clone())?;
+        }
         let follow = crate::attach::settle(&after)?;
-        let edit = if follow.is_empty() {
+        let edit = if held.is_empty() && follow.is_empty() {
             edit
         } else {
-            Edit::Group(std::iter::once(edit).chain(follow).collect())
+            Edit::Group(std::iter::once(edit).chain(held).chain(follow).collect())
         };
         match stroke {
             Some(key) => self.apply_stroke_edit(label, key, edit),
@@ -2399,17 +2404,68 @@ mod tests {
     }
 
     #[test]
+    fn a_box_keeps_its_height_whatever_its_floor_is_cut_from() {
+        // A 200 × 120 × 80 box with a divider each way, all in 3 mm.
+        let shape = crate::boxes::BoxShape { a: [0.0, 0.0], b: [200.0, 120.0], height: 80.0, floor: Default::default(), raised: 0.0 };
+        let mut h = crate::sample::divided_box(shape, 3.0, 0.15, 1, 1).unwrap();
+        let ids: Vec<PanelId> = h.document().panels.iter().map(|p| p.id).collect();
+        let top = |h: &History, id: PanelId| crate::joints::space_of(h.document(), id).unwrap().1[2];
+        let like = crate::library::LibraryEntry::of(&h.document().materials[0]);
+        // The walls end 80 above the ground; the sample's dividers are lower.
+        let tops: Vec<f64> = ids.iter().map(|&id| top(&h, id)).collect();
+        assert_eq!(tops[1], 80.0);
+        for thickness in [6.0, 1.5, 12.0, 3.0] {
+            let entry = crate::library::LibraryEntry { name: format!("Floor {thickness}"), thickness, ..like.clone() };
+            let stock = h.add_material(&entry).unwrap();
+            h.set_panels_material(&ids[..1], stock).unwrap();
+            // Every wall and both dividers end where they did, standing on the floor.
+            for (&id, &was) in ids.iter().zip(&tops).skip(1) {
+                assert_eq!(top(&h, id), was, "{}", h.document().panel(id).unwrap().name);
+                assert_eq!(crate::joints::space_of(h.document(), id).unwrap().0[2], thickness);
+            }
+            // A 12 mm floor leaves the crossing divider's foot no room for a tab
+            // beside its half-lap slot, which the app says; the rest joint cleanly.
+            let problems = h.snapshot().scene.joints.iter().filter(|j| j.problem.is_some()).count();
+            assert_eq!(problems, usize::from(thickness == 12.0), "floor {thickness}");
+        }
+        // Re-measuring the floor's own material does the same.
+        let stock = h.document().panels[0].material;
+        h.set_material_numbers(stock, 2.7, 0.15).unwrap();
+        assert!(ids.iter().zip(&tops).skip(1).all(|(&id, &was)| (top(&h, id) - was).abs() < 1e-9));
+        assert_eq!(h.next_undo(), Some("Change thickness"));
+        h.undo().unwrap();
+        assert!(ids.iter().zip(&tops).skip(1).all(|(&id, &was)| top(&h, id) == was));
+        assert!(ids[1..].iter().all(|&id| crate::joints::space_of(h.document(), id).unwrap().0[2] == 3.0));
+
+        // Moving the floor or resizing it is not a change of thickness: walls keep their height.
+        let wall_height = named(&h, "Front wall").size[1];
+        h.set_panel_size(ids[0], 220.0, 120.0).unwrap();
+        assert_eq!(named(&h, "Front wall").size, [220.0, wall_height]);
+
+        // A floor as thick as the box is tall is refused, and nothing changes.
+        let slab = crate::library::LibraryEntry { name: "Slab".into(), thickness: 80.0, ..like };
+        let slab = h.add_material(&slab).unwrap();
+        assert_eq!(
+            h.set_panels_material(&ids[..1], slab).unwrap_err().to_string(),
+            "The floor would be as thick as the box is tall. Make the box taller first"
+        );
+        assert_eq!(top(&h, ids[1]), 80.0);
+    }
+
+    #[test]
     fn a_thicker_material_rebuilds_the_box_around_the_same_outside() {
         let (mut h, _) = held_box();
         let material = h.document().materials[0].id;
         for thickness in [6.0, 1.5, 12.0] {
             h.set_material_numbers(material, thickness, 0.15).unwrap();
             // The floor and the walls' outside faces stay put; walls stand on the new floor
-            // and the side walls fit between the new front and back. Each wall keeps its length.
+            // and the side walls fit between the new front and back. The box stays 80 tall:
+            // what the floor gains in thickness its walls lose in height.
             assert_eq!(named(&h, "Floor").size, [200.0, 120.0]);
             assert_eq!(named(&h, "Front wall").outline[0][1], thickness);
             assert_eq!(named(&h, "Left wall").size[0], 120.0 - 2.0 * thickness);
-            assert_eq!(named(&h, "Left wall").size[1], 77.0);
+            assert_eq!(named(&h, "Left wall").size[1], 80.0 - thickness);
+            assert_eq!(named(&h, "Front wall").size[1], 80.0 - thickness);
             assert_eq!(h.snapshot().scene.joints.len(), 8);
             assert!(h.snapshot().flat.warnings.is_empty());
         }
@@ -2622,10 +2678,11 @@ mod tests {
         h.end_stroke();
         assert_eq!(h.document().panels.len(), before + 1);
         assert_eq!(named(&h, "Divider").divides.unwrap().between, [ids[1], ids[2]]);
-        // A thicker material moves every divider with the walls.
+        // A thicker material moves every divider with the walls, and takes
+        // what the floor gained out of its height, so its top stays level with theirs.
         let material = h.document().materials[0].id;
         h.set_material_numbers(material, 6.0, 0.15).unwrap();
-        assert_eq!(named(&h, "Divider").size, [108.0, 77.0]);
+        assert_eq!(named(&h, "Divider").size, [108.0, 74.0]);
         assert_eq!(h.set_divider_at(lone, 10.0, None, false).unwrap_err().to_string(), "That panel is not a divider held between two others");
     }
 
@@ -2837,12 +2894,24 @@ mod tests {
         let mdf = h.add_material(&thick).unwrap();
         let space = |h: &History, id: PanelId| crate::joints::space_of(h.document(), id).unwrap();
 
-        // A thicker floor grows upward from the ground, and its walls stand on top of it.
+        // A thicker floor grows upward from the ground. Its walls stand on top
+        // of it and are that much shorter, so the box is as tall as it was.
+        let tall = space(&h, ids[1]).1[2];
         h.set_panels_material(&[ids[0], ids[0]], mdf).unwrap();
         assert_eq!(h.next_undo(), Some("Change material"));
         assert_eq!(h.undo_labels().count(), before + 2, "adding the material, then one step for the change");
         assert_eq!((space(&h, ids[0]).0[2], space(&h, ids[0]).1[2]), (0.0, 6.0));
-        assert!(ids[1..].iter().all(|&wall| space(&h, wall).0[2] == 6.0));
+        assert!(ids[1..].iter().all(|&wall| (space(&h, wall).0[2], space(&h, wall).1[2]) == (6.0, tall)));
+        // Back to the thinner floor, the walls are as tall as they were; one undo does the same.
+        let birch = h.document().materials[0].id;
+        h.set_panels_material(&[ids[0]], birch).unwrap();
+        assert!(ids[1..].iter().all(|&wall| (space(&h, wall).0[2], space(&h, wall).1[2]) == (3.0, tall)));
+        h.undo().unwrap();
+        assert!(ids[1..].iter().all(|&wall| (space(&h, wall).0[2], space(&h, wall).1[2]) == (6.0, tall)));
+        // Walls of another material do not change a box's height at all.
+        h.set_panels_material(&ids[3..4], mdf).unwrap();
+        assert_eq!(space(&h, ids[3]).1[2], tall);
+        h.undo().unwrap();
 
         // Thicker front and back walls grow inward, and the side walls fit between them.
         let outside = (space(&h, ids[1]).0[1], space(&h, ids[2]).1[1]);

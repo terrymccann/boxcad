@@ -154,8 +154,10 @@ and the list sets them all as one undo step.
 A panel thickens from the face it was drawn on. A box's walls are drawn on its
 outside faces, so a thicker wall grows inward and the box's outside width and
 length hold; the walls that fit between it get shorter to suit. A floor grows
-upward from the ground, and the walls standing on it rise with it, so a
-thicker floor makes the box that much taller.
+upward from the ground, and the walls and dividers standing on it get shorter
+by the same amount, so the box stays as tall as it was. A thinner floor makes
+them taller. This holds whether the floor is given another material or its
+material is re-measured. A floor as thick as the box is tall is refused.
 
 Where two thicknesses meet, each side is sized by the other: a tab is as long
 as the panel it goes into is thick, and a notch or slot is as wide as the
