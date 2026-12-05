@@ -119,12 +119,40 @@ the same outside.
 Deleting a floor frees its walls. A copy of a wall is free from the start.
 Boxes saved before this was built open as five separate panels.
 
+### Polygon boxes
+
+The Polygon box tool draws an open box with from 3 to 12 equal sides: a floor
+and a wall on every edge. Press where the middle of the box goes and drag
+outward for its size, then press the box and drag up or down for its height.
+One side always lies along the front. Its card has:
+
+- **Sides.** Type a number from 3 to 12, before drawing or while the box is
+  still open. The box is drawn again with that many sides, as big across its
+  corners and in the same place.
+- **Side length, Box width and Box length.** Outside sizes; each sets the
+  other two, so type whichever is known. Box width is the box's reach from
+  left to right. Box length runs from the front side straight across to the
+  back: to the opposite side when the number of sides is even, and to the
+  opposite corner when it is odd. That is what calipers measure with the
+  front side against one jaw.
+- **Box height.** From the floor's underside to the top of the walls.
+
+Done finishes the box as one undo step. Afterwards, select its floor: the
+floor's card has the same three sizes, and typing one resizes the box about
+its middle, with the walls following. The number of sides cannot be changed
+once the box is finished; delete it and draw another. Box height is changed
+by pulling a wall's top edge, or for all walls with the Walls tool's card
+while they are being raised.
+
+A polygon box with four sides is an ordinary square box: its floor is a
+rectangle, so its walls keep the rectangle's rule and can be pulled.
+
 ### Floors that are not rectangles
 
 A floor can have any outline, and the Walls tool raises a wall on any of its
 straight edges: press the floor for all of them, or one edge for one wall. A
-curved edge cannot carry a wall yet. No tool in the app draws such a floor
-yet; one comes from a file until the Polygon box tool and sketching are built.
+curved edge cannot carry a wall yet. Apart from the Polygon box tool, no tool
+in the app draws such a floor yet; sketching will.
 
 These walls are named Wall 1, Wall 2 and so on, round the floor. Each stands
 on the floor with its outside face level with the floor's edge, so the box's
@@ -147,7 +175,8 @@ What cannot be done yet:
   rectangle that moves the floor's edge; here it would bend the floor out of
   shape. The app refuses and says so. Pulling the wall's top edge still
   changes its height, and the box height can be typed for all of them.
-- Such a floor cannot be resized in the app.
+- Such a floor cannot be resized in the app, unless it is a polygon box's:
+  see above.
 - A divider can only stand against a wall that is squared up with the grid.
   Pressing a turned wall with the Divider tool is refused, with that reason.
 

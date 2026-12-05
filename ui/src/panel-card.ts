@@ -3,7 +3,7 @@
 // shows what they share: their material, and a way to delete them all. It is
 // open only while something is selected.
 
-import type { Material, PanelView, Snapshot, Units } from "./api";
+import type { Material, PanelView, PolygonSize, Snapshot, Units } from "./api";
 import { CardFrame, numberField, onCommit, selectField, setChoices, staticField } from "./fields";
 import { dividerEnd } from "./tools";
 import { formatLength, parseLength } from "./units";
@@ -11,6 +11,8 @@ import { formatLength, parseLength } from "./units";
 export interface PanelActions {
   /** Width and length in millimeters. Rejects with the reason if refused. */
   setSize(id: number, width: number, length: number): Promise<void>;
+  /** Resize a polygon box's floor by one of its outside sizes; the others follow. */
+  setPolygonSize(id: number, size: PolygonSize): Promise<void>;
   /** Put a divider's nearer face a distance from the start of its space, and choose what it keeps. */
   setDividerPlace(id: number, distance: number, keepShare: boolean): Promise<void>;
   /** Cut these panels from another of the design's materials. */
@@ -25,6 +27,11 @@ export class PanelCard {
   private frame: CardFrame;
   private width = numberField("Width");
   private length = numberField("Length");
+  private sides = staticField("Sides");
+  private side = numberField("Side length");
+  private boxWidth = numberField("Box width");
+  private boxLength = numberField("Box length");
+  private polygonCaption = document.createElement("p");
   private place = numberField("From the front");
   private keeps = document.createElement("div");
   private keepButtons = new Map<boolean, HTMLButtonElement>();
@@ -58,6 +65,12 @@ export class PanelCard {
     for (const field of [this.width, this.length]) {
       onCommit(field.input, () => this.commit(), () => this.fill());
     }
+    // The floor of a polygon box: any one of its outside sizes sets the others.
+    onCommit(this.side.input, () => this.commitPolygon("Side length", this.side.input, (v) => ({ side_length: v })), () => this.fill());
+    onCommit(this.boxWidth.input, () => this.commitPolygon("Box width", this.boxWidth.input, (v) => ({ box_width: v })), () => this.fill());
+    onCommit(this.boxLength.input, () => this.commitPolygon("Box length", this.boxLength.input, (v) => ({ box_length: v })), () => this.fill());
+    this.polygonCaption.className = "card-caption";
+    this.polygonCaption.textContent = "Outside sizes. Each sets the other two, and the walls follow.";
     // A divider held between two walls: where it stands, and what it keeps when the box changes size.
     onCommit(this.place.input, () => this.commitPlace(), () => this.fill());
     this.keeps.className = "segmented tall";
@@ -75,6 +88,11 @@ export class PanelCard {
     this.frame.body.append(
       this.width.row,
       this.length.row,
+      this.sides.row,
+      this.side.row,
+      this.boxWidth.row,
+      this.boxLength.row,
+      this.polygonCaption,
       this.place.row,
       this.keeps,
       this.keepsCaption,
@@ -110,11 +128,22 @@ export class PanelCard {
     const panel = this.panel;
     if (!panel) {
       this.frame.title.textContent = `${this.panels.length} panels`;
-      for (const part of [this.width.row, this.length.row, this.place.row, this.keeps, this.keepsCaption]) part.hidden = true;
+      for (const part of [this.width.row, this.length.row, this.place.row, this.keeps, this.keepsCaption, ...this.polygonParts()]) part.hidden = true;
       return;
     }
     this.frame.title.textContent = panel.name;
     this.width.row.hidden = this.length.row.hidden = !panel.rectangular;
+    // A floor with equal sides that is not a rectangle is sized as a polygon box's floor.
+    const polygon = panel.rectangular ? null : panel.polygon;
+    for (const part of this.polygonParts()) part.hidden = !polygon;
+    if (polygon) {
+      this.sides.value.textContent = String(polygon.sides);
+      [polygon.side_length, polygon.box_width, polygon.box_length].forEach((value, i) => {
+        const field = [this.side, this.boxWidth, this.boxLength][i];
+        field.input.value = formatLength(value, this.units, false);
+        field.unit.textContent = this.units;
+      });
+    }
     // A divider's width is set by the walls it runs between.
     const divides = panel.divides;
     if (divides) this.width.row.hidden = true;
@@ -132,6 +161,22 @@ export class PanelCard {
     this.width.input.value = formatLength(panel.size[0], this.units, false);
     this.length.input.value = formatLength(panel.size[1], this.units, false);
     this.width.unit.textContent = this.length.unit.textContent = this.units;
+  }
+
+  private polygonParts(): HTMLElement[] {
+    return [this.sides.row, this.side.row, this.boxWidth.row, this.boxLength.row, this.polygonCaption];
+  }
+
+  /** Send one typed size of a polygon box's floor to the core. */
+  private commitPolygon(name: string, input: HTMLInputElement, size: (mm: number) => PolygonSize) {
+    const panel = this.panel;
+    if (!panel?.polygon) return;
+    const typed = parseLength(input.value, this.units);
+    if (typed === null) {
+      this.frame.fail(`${name} must be a number`);
+      return;
+    }
+    void this.frame.run(() => this.actions.setPolygonSize(panel.id, size(typed)));
   }
 
   private commitPlace() {

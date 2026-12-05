@@ -9,6 +9,22 @@ export type Vec3 = [number, number, number];
 export type Units = "mm" | "in";
 
 /** One panel as the core describes it for drawing. Lengths are millimeters. */
+/** A polygon box's floor: equal sides, one along the front. All outside sizes, in millimeters. */
+export interface PolygonView {
+  sides: number;
+  center: Vec2;
+  /** How far each corner is from the centre. */
+  radius: number;
+  side_length: number;
+  /** Its reach from left to right. */
+  box_width: number;
+  /** From its front side straight across to the back. */
+  box_length: number;
+}
+
+/** One of the sizes that fix how big a polygon box is. Each sets the others. */
+export type PolygonSize = { radius: number } | { side_length: number } | { box_width: number } | { box_length: number };
+
 export interface PanelView {
   id: number;
   name: string;
@@ -28,6 +44,11 @@ export interface PanelView {
   size: Vec2;
   /** Whether it is a plain rectangle, which can be sized by typing and by dragging edges. */
   rectangular: boolean;
+  /**
+   * The polygon its outline is, if it lies level and has equal sides with one
+   * of them along the front: what a polygon box's floor is. Outside sizes.
+   */
+  polygon: PolygonView | null;
   /** Its straight edges, in the panel's own x and y. */
   edges: { id: number; from: Vec2; to: Vec2 }[];
   /** The floor edge this panel stands on and follows, if it is a wall attached to a floor. */
@@ -283,6 +304,16 @@ export const api = {
   /** Reshape a box while it is being drawn. `panels` are its floor and four walls, as they were made. */
   setBox: (panels: number[], a: Vec2, b: Vec2, height: number) =>
     ask("set_box", { panels, a, b, height, in_drag: true }),
+  /**
+   * Start drawing a polygon box: a floor of equal sides about `center`, one
+   * side along the front, with a wall on every edge. `size` is any one of its
+   * outside sizes. Its floor and then its walls are the newest panels.
+   */
+  addPolygonBox: (center: Vec2, sides: number, size: PolygonSize, height: number) =>
+    ask("add_polygon_box", { center, sides, size, height }),
+  /** Resize or move a polygon box by its floor, or give it a new box height. Whatever is left out stays. */
+  setPolygonBox: (floor: number, change: { center?: Vec2; size?: PolygonSize; height?: number }, inDrag: boolean) =>
+    ask("set_polygon_box", { floor, ...change, in_drag: inDrag }),
   /** Start drawing a floor: a rectangular panel lying on the ground. */
   addFloor: (a: Vec2, b: Vec2) => ask("add_floor", { a, b }),
   /**

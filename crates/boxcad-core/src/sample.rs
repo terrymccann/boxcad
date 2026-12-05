@@ -193,15 +193,12 @@ pub fn test_corners(corners: &[TestCorner], height: f64, thickness: f64, kerf: f
     Ok(history)
 }
 
-/// An open box on a floor with `sides` equal sides, each corner `radius` from
-/// its centre, made the way the Walls tool makes one: the floor first, then a
-/// wall raised on every edge. `height` is the box's height, outside.
-/// `clearance` is the room a snug joint is given in this material.
-pub fn polygon_box(sides: u32, radius: f64, height: f64, thickness: f64, kerf: f64, clearance: f64) -> Result<History, String> {
-    use crate::model::{Entity, Shape};
-    if sides < 3 {
-        return Err("A box needs at least three sides".into());
-    }
+/// An open box on a floor with `sides` equal sides, made the way the Polygon
+/// box tool makes one: the floor and a wall on every edge, as one step. The
+/// floor's lowest and leftmost reach is the origin. `size` is any one of its
+/// outside sizes and `height` is the box's height. `clearance` is the room a
+/// snug joint is given in this material.
+pub fn polygon_box(sides: u32, size: crate::boxes::PolygonSize, height: f64, thickness: f64, kerf: f64, clearance: f64) -> Result<History, String> {
     let mut history = History::new(Document::new("Sample polygon box"));
     let material = Material {
         id: MaterialId(history.allocate_id()),
@@ -214,21 +211,11 @@ pub fn polygon_box(sides: u32, radius: f64, height: f64, thickness: f64, kerf: f
         press_clearance: clearance - 0.05,
         loose_clearance: clearance + 0.05,
     };
-    let material_id = material.id;
     history.apply("Add material", Edit::add(Item::Material(material))).map_err(|e| e.to_string())?;
-    // Counter-clockwise, with one side along the front.
-    let corner = |k: u32| {
-        let turn = (360.0 * f64::from(k) / f64::from(sides) - 90.0 - 180.0 / f64::from(sides)).to_radians();
-        [radius + radius * turn.cos(), radius + radius * turn.sin()]
-    };
-    let sketch = SketchId(history.allocate_id());
-    let entities: Vec<Entity> = (0..sides).map(|k| Entity { id: EntityId(history.allocate_id()), shape: Shape::Line { from: corner(k), to: corner((k + 1) % sides) } }).collect();
-    let edges: Vec<EntityId> = entities.iter().map(|e| e.id).collect();
-    let outline = Sketch { id: sketch, name: "Floor outline".into(), plane: Plane::ground(), entities };
-    let floor = Panel { id: PanelId(history.allocate_id()), name: "Floor".into(), sketch, material: material_id, thickness_side: ThicknessSide::Positive };
-    let floor_id = floor.id;
-    history.apply("Draw floor", Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(floor))])).map_err(|e| e.to_string())?;
-    history.add_walls(floor_id, &edges, height).map_err(|e| e.to_string())?;
+    // Drawn about the origin first, to find how far it reaches to the left and the front.
+    let drawn = crate::boxes::Polygon::sized(sides, [0.0, 0.0], size).map_err(|e| e.to_string())?;
+    let reach = |axis: usize| drawn.corners().iter().map(|c| c[axis]).fold(f64::INFINITY, f64::min);
+    history.add_polygon_box([-reach(0), -reach(1)], sides, size, height).map_err(|e| e.to_string())?;
     history.end_stroke();
     Ok(history)
 }

@@ -30,7 +30,7 @@ const GROUPS: Group[] = [
     icon: "create",
     tools: [
       ready("box", "Box", "box"),
-      soon("polygon-box", "Polygon box", "polygonBox"),
+      ready("polygon-box", "Polygon box", "polygonBox"),
       ready("floor", "Floor", "floor"),
       ready("walls", "Walls", "walls"),
       ready("divider", "Divider", "divider"),

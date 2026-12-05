@@ -3,6 +3,7 @@ import { api, inApp, type Snapshot } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { askAboutChanges, askToMakeRoom, chooseFileForFitTest, chooseFileToExport, chooseFileToOpen, chooseFileToSave } from "./files";
 import { BoxToolCard } from "./box-tool-card";
+import { PolygonToolCard } from "./polygon-tool-card";
 import { DividerToolCard } from "./divider-tool-card";
 import { FlatCard } from "./flat-card";
 import { JointCard } from "./joint-card";
@@ -14,7 +15,7 @@ import { PanelToolCard } from "./panel-tool-card";
 import { PartsCard } from "./parts-card";
 import { Pills } from "./pills";
 import { Toolbar } from "./toolbar";
-import { BoxTool, DividerTool, JointTool, MoveTool, PanelTool, PushPullTool, WallsTool, type Sits, type ToolHost } from "./tools";
+import { BoxTool, DividerTool, JointTool, MoveTool, PanelTool, PolygonBoxTool, PushPullTool, WallsTool, type Sits, type ToolHost } from "./tools";
 import { appVersion, checkForUpdates, UpdatePill, type UpdateHost } from "./updates";
 import { ViewCube } from "./viewcube";
 import { WallsToolCard } from "./walls-tool-card";
@@ -44,6 +45,7 @@ let pickedJoint: [number, number] | null = null;
 function show(snapshot: Snapshot, { frame = false, focusPanel = false } = {}) {
   current = snapshot;
   boxTool.sync(snapshot);
+  polygonTool.sync(snapshot);
   wallsTool.sync(snapshot);
   moveTool.sync(snapshot);
   copyTool.sync(snapshot);
@@ -177,6 +179,16 @@ boxTool.onChange = (shape) => {
   if (viewport.usingTool(boxTool)) hint.textContent = boxHint();
 };
 
+const polygonTool = new PolygonBoxTool(toolHost);
+const polygonHint = () =>
+  polygonTool.shape
+    ? "Drag the box up or down to set its height, then press Done"
+    : "Press where the middle of the box goes and drag outward";
+polygonTool.onChange = (shape) => {
+  polygonToolCard.update(shape, polygonTool.sides, current?.display_units ?? "mm");
+  if (viewport.usingTool(polygonTool)) hint.textContent = polygonHint();
+};
+
 const wallsTool = new WallsTool(toolHost);
 const wallsHint = () =>
   wallsTool.height === null ? "Press a floor and drag up to raise walls" : "Type the box height, then press Done";
@@ -205,6 +217,7 @@ const TOOLS: Record<string, { tool: ViewTool; hint: () => string }> = {
   move: { tool: moveTool, hint: () => "Drag a panel to move it, or pick one and type a distance" },
   copy: { tool: copyTool, hint: () => "Drag a panel to pull a copy off it" },
   box: { tool: boxTool, hint: boxHint },
+  "polygon-box": { tool: polygonTool, hint: polygonHint },
   floor: { tool: new PanelTool(toolHost, true), hint: () => "Drag on the ground to draw a floor" },
   walls: { tool: wallsTool, hint: wallsHint },
   divider: { tool: dividerTool, hint: () => "Press a wall and drag along it to place a divider" },
@@ -223,10 +236,11 @@ function useTool(id: string | null) {
   // place, so the others are put away for them.
   const drawingPanel = entry?.tool === panelTool;
   const drawingBox = entry?.tool === boxTool;
+  const drawingPolygon = entry?.tool === polygonTool;
   const moving = entry?.tool === moveTool || entry?.tool === copyTool;
   const raising = entry?.tool === wallsTool;
   const dividing = entry?.tool === dividerTool;
-  toolHasCard = drawingPanel || drawingBox || moving || raising || dividing;
+  toolHasCard = drawingPanel || drawingBox || drawingPolygon || moving || raising || dividing;
   if (toolHasCard) {
     // Move keeps the selection, so that several panels can be moved together.
     if (moving && current) show(current);
@@ -242,6 +256,8 @@ function useTool(id: string | null) {
   panelToolCard.setOpen(drawingPanel, panelTool.sits);
   boxToolCard.update(boxTool.shape, current?.display_units ?? "mm");
   boxToolCard.setOpen(drawingBox);
+  polygonToolCard.update(polygonTool.shape, polygonTool.sides, current?.display_units ?? "mm");
+  polygonToolCard.setOpen(drawingPolygon);
   wallsToolCard.update(wallsTool.height, current?.display_units ?? "mm");
   wallsToolCard.setOpen(raising);
   dividerToolCard.setOpen(dividing, dividerTool.far);
@@ -324,6 +340,7 @@ function setMaterialOpen(open: boolean) {
     licenseCard.setOpen(false);
     panelToolCard.setOpen(false);
     boxToolCard.setOpen(false);
+    polygonToolCard.setOpen(false);
     moveCard.setOpen(false);
     wallsToolCard.setOpen(false);
     dividerToolCard.setOpen(false);
@@ -348,6 +365,7 @@ function openLicense() {
   materialCard.setOpen(false);
   panelToolCard.setOpen(false);
   boxToolCard.setOpen(false);
+  polygonToolCard.setOpen(false);
   moveCard.setOpen(false);
   wallsToolCard.setOpen(false);
   dividerToolCard.setOpen(false);
@@ -475,6 +493,16 @@ const boxToolCard = new BoxToolCard(workspace, {
     if (viewport.usingTool(boxTool)) useTool(null);
   },
 });
+const polygonToolCard = new PolygonToolCard(workspace, {
+  setSides: (sides) => polygonTool.setSides(sides),
+  setSize: (size) => polygonTool.setSize(size),
+  setHeight: (height) => polygonTool.setHeight(height),
+  done: () => useTool(null),
+  // Closing the card by hand finishes the box and puts the tool away.
+  closed: () => {
+    if (viewport.usingTool(polygonTool)) useTool(null);
+  },
+});
 const wallsToolCard = new WallsToolCard(workspace, {
   setHeight: (height) => wallsTool.setHeight(height),
   done: () => useTool(null),
@@ -508,6 +536,7 @@ const jointCard = new JointCard(workspace, {
 });
 const panelCard = new PanelCard(workspace, {
   setSize: (id, width, length) => change(api.setPanelSize(id, width, length)),
+  setPolygonSize: (id, size) => change(api.setPolygonBox(id, { size }, false)),
   setDividerPlace: (id, distance, keepShare) => change(api.setDividerPlace(id, distance, keepShare)),
   setMaterial: (ids, material) => change(api.setPanelsMaterial(ids, material)),
   delete: (ids) => change(ids.length === 1 ? api.deletePanel(ids[0]) : api.deletePanels(ids)),

@@ -2,7 +2,7 @@
 // positions into requests to the core and shows what comes back; the sizes and
 // shapes are always the core's.
 
-import { api, type Plane, type Snap, type Snapshot, type Units, type Vec2, type Vec3 } from "./api";
+import { api, type Plane, type PolygonSize, type Snap, type Snapshot, type Units, type Vec2, type Vec3 } from "./api";
 import { formatLength, formatSize } from "./units";
 import type { EdgeRef, ViewTool, Viewport } from "./viewport";
 
@@ -592,6 +592,206 @@ export class MoveTool implements ViewTool {
 /** Clear the dust that adding and subtracting leaves on a length. */
 function round(mm: number): number {
   return Math.round(mm * 1e6) / 1e6;
+}
+
+/** A polygon box being drawn: how many sides, and its outside sizes in millimeters. */
+export interface PolygonBoxShape {
+  sides: number;
+  sideLength: number;
+  width: number;
+  length: number;
+  height: number;
+}
+
+/**
+ * Create ▸ Polygon box: press where the middle of the box goes and drag
+ * outward for its size, then drag the box up or down for its height. The box
+ * stays open to change, as one undo step, until the tool is finished or put
+ * away.
+ */
+export class PolygonBoxTool implements ViewTool {
+  cursor = "crosshair";
+  /** Told whenever the box being drawn changes, and with null when there is none. */
+  onChange: (shape: PolygonBoxShape | null) => void = () => {};
+  /** How many sides a new box has, and the height it starts at: the last ones used. */
+  sides = 6;
+  private height = 60;
+  private stream: Stream;
+  private box: { floor: number; panels: number[]; height: number } | null = null;
+  private drag: { kind: "outside"; center: Vec2 } | { kind: "height"; plane: Plane; from: number; before: number } | null = null;
+
+  constructor(private host: ToolHost) {
+    this.stream = new Stream(host.problem);
+  }
+
+  /** The box being drawn, if there is one. */
+  get shape(): PolygonBoxShape | null {
+    const polygon = this.polygon();
+    return polygon && this.box
+      ? { sides: polygon.sides, sideLength: polygon.side_length, width: polygon.box_width, length: polygon.box_length, height: this.box.height }
+      : null;
+  }
+
+  down(e: PointerEvent): boolean {
+    const view = this.host.viewport;
+    const polygon = this.polygon();
+    if (this.box && polygon) {
+      // Only a press on the box itself changes it; anywhere else turns the view.
+      const pressed = view.panelAt(e);
+      if (pressed === null || !this.box.panels.includes(pressed)) return false;
+      const plane = view.uprightPlaneThrough([polygon.center[0], polygon.center[1], 0]);
+      const from = view.planePoint(e, plane);
+      if (!from) return false;
+      // The height changes by as far as the pointer travels up or down from here.
+      this.drag = { kind: "height", plane, from: from[1], before: this.box.height };
+      return true;
+    }
+    const ground = view.groundPoint(e);
+    if (!ground) return false;
+    this.drag = { kind: "outside", center: snap(ground, this.units()) };
+    return true;
+  }
+
+  move(e: PointerEvent) {
+    const drag = this.drag;
+    if (!drag) return;
+    const view = this.host.viewport;
+    if (drag.kind === "outside") {
+      const ground = view.groundPoint(e);
+      if (!ground) return;
+      // The pointer is a corner's distance from the middle.
+      const radius = snap([Math.hypot(ground[0] - drag.center[0], ground[1] - drag.center[1]), 0], this.units())[0];
+      // Wait until the box is big enough for its material before making it.
+      if (radius <= 6 * this.thickness()) return;
+      this.stream.send(() => this.reshape({ center: drag.center, size: { radius } }, e));
+    } else {
+      const point = view.planePoint(e, drag.plane);
+      if (!point || !this.box) return;
+      const pulled = drag.before + point[1] - drag.from;
+      const height = Math.max(snap([0, pulled], this.units())[1], Math.ceil(this.thickness() + 1));
+      this.stream.send(() => this.reshape({ height }, e));
+    }
+  }
+
+  up() {
+    this.drag = null;
+    this.stream.send(async () => this.host.tag(null));
+  }
+
+  cancel() {
+    const drag = this.drag;
+    this.drag = null;
+    this.stream.send(async () => {
+      this.host.tag(null);
+      if (!this.box) return;
+      if (drag?.kind === "height") {
+        await this.reshape({ height: drag.before });
+      } else {
+        this.host.show(await api.cancelStroke());
+        this.forget();
+      }
+    });
+  }
+
+  /** Give the box one exact outside size; the others follow. Rejects with the reason if refused. */
+  async setSize(size: PolygonSize) {
+    if (this.box) await this.reshape({ size });
+  }
+
+  /** Give the box an exact box height. Rejects with the reason if refused. */
+  async setHeight(height: number) {
+    if (this.box) await this.reshape({ height });
+  }
+
+  /**
+   * Change how many sides the box has. A box being drawn is drawn again with
+   * that many, as big across its corners and where it was. Rejects with the
+   * reason if refused.
+   */
+  async setSides(sides: number) {
+    // A refusal is the plain reason, as the core's are.
+    if (!Number.isInteger(sides) || sides < 3 || sides > 12) throw "A polygon box has from 3 to 12 sides";
+    const polygon = this.polygon();
+    if (!this.box || !polygon) {
+      this.sides = sides;
+      this.onChange(null);
+      return;
+    }
+    if (sides === polygon.sides) return;
+    const { center, radius } = polygon;
+    const height = this.box.height;
+    this.host.show(await api.cancelStroke());
+    this.box = null;
+    this.sides = sides;
+    try {
+      await this.reshape({ center, size: { radius }, height });
+    } catch (reason) {
+      // The old box is gone and the new one was refused: there is none.
+      this.onChange(null);
+      throw reason;
+    }
+  }
+
+  /** Finish the box: it is one undo step, and the next drag starts another. */
+  finish() {
+    if (!this.box) return;
+    this.height = this.box.height;
+    this.forget();
+    this.stream.send(async () => this.host.show(await api.endStroke()));
+  }
+
+  leave() {
+    this.drag = null;
+    this.host.tag(null);
+    this.finish();
+  }
+
+  /** The design changed some other way: if the box is gone, as after Undo, let go of it. */
+  sync(snapshot: Snapshot) {
+    if (this.box && !this.box.panels.every((id) => snapshot.scene.panels.some((p) => p.id === id))) this.forget();
+  }
+
+  private forget() {
+    this.box = null;
+    this.onChange(null);
+  }
+
+  /** What the core says the floor of the box being drawn is. */
+  private polygon() {
+    const floor = this.box && this.host.snapshot().scene.panels.find((p) => p.id === this.box!.floor);
+    return floor?.polygon ?? null;
+  }
+
+  private async reshape(change: { center?: Vec2; size?: PolygonSize; height?: number }, e?: PointerEvent) {
+    let snapshot: Snapshot;
+    if (this.box) {
+      snapshot = await api.setPolygonBox(this.box.floor, change, true);
+      if (change.height !== undefined) this.box.height = change.height;
+    } else {
+      if (!change.center || !change.size) return;
+      const before = new Set(this.host.snapshot().scene.panels.map((p) => p.id));
+      const height = Math.max(change.height ?? this.height, this.thickness() + 1);
+      snapshot = await api.addPolygonBox(change.center, this.sides, change.size, height);
+      // The floor is the first of the new panels, then its walls.
+      const panels = snapshot.scene.panels.filter((p) => !before.has(p.id)).map((p) => p.id);
+      this.box = { floor: panels[0], panels, height };
+    }
+    this.host.show(snapshot);
+    const shape = this.shape;
+    this.onChange(shape);
+    if (e && shape) {
+      const units = snapshot.display_units;
+      this.host.tag(`Side ${formatLength(shape.sideLength, units)} · ${formatSize([shape.width, shape.length, shape.height], units)}`, e);
+    }
+  }
+
+  private units(): Units {
+    return this.host.snapshot().display_units;
+  }
+
+  private thickness(): number {
+    return this.host.snapshot().materials[0]?.thickness ?? 0;
+  }
 }
 
 /**
