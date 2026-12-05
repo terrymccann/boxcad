@@ -3,9 +3,14 @@
 //! A wall attached to a floor's edge stands on the floor along that edge, its
 //! outer face level with the edge. Whenever the floor changes, each of its
 //! walls is put back where the rule says it belongs, so a box stays a box when
-//! it is resized or moved, or when its material gets thicker. Walls on the
-//! front and back edges run the floor's full width; walls on the left and
-//! right edges fit between whichever of those are there.
+//! it is resized or moved, or when its material gets thicker.
+//!
+//! On a rectangular floor, walls on the front and back edges run the floor's
+//! full width; walls on the left and right edges fit between whichever of
+//! those are there. On a floor of any other outline a wall can stand on any
+//! straight edge, and at a corner of the floor two walls are treated alike:
+//! each stops where its inside face meets the other's, and the joint between
+//! them shares the corner. See [`wall_place`].
 //!
 //! A box's overall height holds. When a floor gets thicker or thinner, the
 //! walls standing on it, and the dividers between them, get shorter or taller
@@ -18,6 +23,7 @@
 use crate::edit::{Edit, Item};
 use crate::id::PanelId;
 use crate::joints::solid_of;
+use crate::id::EntityId;
 use crate::model::{Along, Attachment, Document, Panel, Plane, Sketch, Span, ThicknessSide};
 use crate::rect::{Rect, Side, rect_of, reshaped, side_of};
 
@@ -32,10 +38,15 @@ pub enum AttachError {
     FloorTooThick,
 }
 
-/// A floor an attachment can work with: a rectangle lying level, drawn with
-/// its x along the world's X and its y along the world's Y.
+/// A floor an attachment can work with: a panel lying level, drawn with its
+/// x along the world's X and its y along the world's Y.
 struct Floor {
-    rect: Rect,
+    /// Its outline, if that is a rectangle, in the world's x and y.
+    rect: Option<Rect>,
+    /// The corners of its outline in the world's x and y, counter-clockwise,
+    /// and for each the drawn line that runs from it to the next.
+    corners: Vec<[f64; 2]>,
+    lines: Vec<Option<EntityId>>,
     /// The height of its upper face, which walls stand on.
     top: f64,
 }
@@ -52,15 +63,28 @@ fn floor_of(document: &Document, id: PanelId) -> Option<Floor> {
         ThicknessSide::Positive => thickness,
         ThicknessSide::Negative => 0.0,
     };
-    let rect = rect_of(sketch)?;
     let at = sketch.plane.origin;
-    let rect = Rect { min: [rect.min[0] + at[0], rect.min[1] + at[1]], max: [rect.max[0] + at[0], rect.max[1] + at[1]] };
-    Some(Floor { rect, top: at[2] + lift })
+    let rect = rect_of(sketch).map(|rect| Rect { min: [rect.min[0] + at[0], rect.min[1] + at[1]], max: [rect.max[0] + at[0], rect.max[1] + at[1]] });
+    let traced = crate::outline::traced(sketch).ok()?;
+    let corners = traced.outer.iter().map(|corner| [corner.at[0] + at[0], corner.at[1] + at[1]]).collect();
+    let lines = traced.outer.iter().map(|corner| corner.edge).collect();
+    Some(Floor { rect, corners, lines, top: at[2] + lift })
 }
 
-/// Whether a panel can carry walls: a rectangle lying level.
+/// Whether a panel can carry walls: one that lies level, whatever its outline.
 pub fn is_floor(document: &Document, id: PanelId) -> bool {
     floor_of(document, id).is_some()
+}
+
+/// Whether a panel is a floor whose outline is a rectangle: the only kind
+/// whose walls can be pulled in and out to resize it.
+pub fn is_rectangular_floor(document: &Document, id: PanelId) -> bool {
+    floor_of(document, id).is_some_and(|floor| floor.rect.is_some())
+}
+
+/// Whether a floor has this straight edge for a wall to stand on.
+pub fn has_edge(document: &Document, floor: PanelId, edge: EntityId) -> bool {
+    floor_of(document, floor).is_some_and(|floor| floor.lines.contains(&Some(edge)))
 }
 
 /// How far a floor's upper face is above its underside.
@@ -69,7 +93,7 @@ pub fn floor_depth(document: &Document, id: PanelId) -> Option<f64> {
     floor_of(document, id).map(|_| document.material(panel.material).map_or(0.0, |m| m.thickness))
 }
 
-/// Which side of its floor an attached wall stands on.
+/// Which side of a rectangular floor an attached wall stands on.
 pub fn side_of_attachment(document: &Document, attachment: &Attachment) -> Option<Side> {
     let floor = document.panel(attachment.to)?;
     side_of(document.sketch(floor.sketch)?, attachment.edge)
@@ -84,8 +108,10 @@ pub fn attachment_of(document: &Document, wall: PanelId) -> Option<&Attachment> 
 /// which way it thickens. `height` is how far it rises above the floor.
 pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> Option<(Plane, Rect, ThicknessSide)> {
     let floor = floor_of(document, attachment.to)?;
+    let (foot, head) = (floor.top, floor.top + height);
+    let Some(rect) = floor.rect else { return wall_place_on_any_edge(document, &floor, attachment, foot, head) };
     let side = side_of_attachment(document, attachment)?;
-    let ([x0, y0], [x1, y1]) = (floor.rect.min, floor.rect.max);
+    let ([x0, y0], [x1, y1]) = (rect.min, rect.max);
     // How far a wall on the left or right stops short at each end: the
     // thickness of the wall standing on the front edge, and on the back edge.
     let thickness_on = |wanted: Side| {
@@ -97,7 +123,6 @@ pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> 
             .map(|m| m.thickness)
             .fold(0.0, f64::max)
     };
-    let (foot, head) = (floor.top, floor.top + height);
     use ThicknessSide::{Negative, Positive};
     Some(match side {
         Side::MinY => (Plane::facing_front(y0), Rect { min: [x0, foot], max: [x1, head] }, Negative),
@@ -107,6 +132,62 @@ pub fn wall_place(document: &Document, attachment: &Attachment, height: f64) -> 
             if side == Side::MinX { (Plane::facing_side(x0), rect, Positive) } else { (Plane::facing_side(x1), rect, Negative) }
         }
     })
+}
+
+/// Where a wall belongs on a floor that is not a rectangle. It is drawn on
+/// its outside face, which is level with the floor's edge, with its own x
+/// running the way the edge does going counter-clockwise round the floor, and
+/// it thickens inward.
+///
+/// At each end it stops short of the floor's corner by [`inset`]: where its
+/// inside face meets the inside face of the wall on the next edge, so that
+/// the two share the corner and neither runs past the other.
+fn wall_place_on_any_edge(document: &Document, floor: &Floor, attachment: &Attachment, foot: f64, head: f64) -> Option<(Plane, Rect, ThicknessSide)> {
+    let count = floor.corners.len();
+    let index = floor.lines.iter().position(|line| *line == Some(attachment.edge))?;
+    let thickness_of = |wall: PanelId| document.material(document.panel(wall)?.material).map(|m| m.thickness);
+    let own = thickness_of(attachment.panel)?;
+    // The thickness of the wall standing on another edge of this floor, if one does.
+    let wall_on = |edge: usize| {
+        let line = floor.lines[edge]?;
+        document.attachments.iter().find(|other| other.to == attachment.to && other.edge == line).and_then(|other| thickness_of(other.panel))
+    };
+    let (from, to) = (floor.corners[index], floor.corners[(index + 1) % count]);
+    let (before, after) = (floor.corners[(index + count - 1) % count], floor.corners[(index + 2) % count]);
+    let toward = |a: [f64; 2], b: [f64; 2]| {
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        (length > 0.0).then(|| [(b[0] - a[0]) / length, (b[1] - a[1]) / length])
+    };
+    let along = toward(from, to)?;
+    let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+    // At each end: the way this edge leaves the corner, the way the next edge
+    // does, and whether the floor's corner there points outward.
+    let turn = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let start = toward(from, before).map_or(0.0, |other| inset(own, wall_on((index + count - 1) % count), along, other, turn(along, other) > 0.0));
+    let back = [-along[0], -along[1]];
+    let end = toward(to, after).map_or(0.0, |other| inset(own, wall_on((index + 1) % count), back, other, turn(other, back) > 0.0));
+    let plane = Plane { origin: [from[0], from[1], 0.0], x_axis: [along[0], along[1], 0.0], y_axis: [0.0, 0.0, 1.0] };
+    Some((plane, Rect { min: [start, foot], max: [length - end, head] }, ThicknessSide::Negative))
+}
+
+/// How far a wall `own` thick stops short of a corner of its floor, measured
+/// along its edge. `mine` and `other` are the ways this edge and the next
+/// leave the corner, and `next` is how thick the wall on that next edge is,
+/// if there is one.
+///
+/// - Where the floor's corner points outward and the next edge has a wall,
+///   the wall stops where its inside face meets that wall's inside face.
+/// - With no wall on the next edge it runs to the corner, or as near as
+///   keeps all of its foot on the floor when the corner is sharper than square.
+/// - At an inside corner of the floor it runs to the corner. The two walls
+///   there touch along that corner and neither is cut for the other.
+fn inset(own: f64, next: Option<f64>, mine: [f64; 2], other: [f64; 2], outward: bool) -> f64 {
+    let sin = (mine[0] * other[1] - mine[1] * other[0]).abs();
+    let cos = mine[0] * other[0] + mine[1] * other[1];
+    if !outward || sin < 1e-9 {
+        return 0.0;
+    }
+    ((next.unwrap_or(0.0) + own * cos) / sin).max(0.0)
 }
 
 /// The edits that keep each box as tall as it was when a floor's thickness
@@ -313,11 +394,11 @@ fn placed(sketch: &Sketch, plane: Plane, rect: Rect) -> Option<Sketch> {
 /// height. The wall cannot leave its edge: lifting it, sliding it along the
 /// edge or moving its foot does nothing.
 pub fn floor_for_wall(document: &Document, attachment: &Attachment, wanted: Rect, out: f64, least: f64) -> Option<(Rect, f64)> {
-    let floor = floor_of(document, attachment.to)?;
+    let floor = floor_of(document, attachment.to)?.rect?;
     let side = side_of_attachment(document, attachment)?;
     let wall = document.panel(attachment.panel)?;
     let now = rect_of(document.sketch(wall.sketch)?)?;
-    let mut rect = floor.rect;
+    let mut rect = floor;
     // Its ends, where they changed, carry the floor's neighbouring edges with them.
     let (low, high) = match side {
         Side::MinY | Side::MaxY => (Side::MinX, Side::MaxX),

@@ -287,8 +287,11 @@ export class Viewport {
     return tall / this.renderer.domElement.clientHeight;
   }
 
-  /** The straight edge nearest the pointer on screen, if one is within reach. */
-  edgeAt(e: PointerEvent): EdgeRef | null {
+  /**
+   * The straight edge nearest the pointer on screen, if one is within reach.
+   * Only rectangular panels' edges, which can be pulled, unless `anyOutline`.
+   */
+  edgeAt(e: PointerEvent, anyOutline = false): EdgeRef | null {
     const reach = e.pointerType === "touch" ? 28 : 14;
     const box = this.renderer.domElement.getBoundingClientRect();
     const pointer = new THREE.Vector2(e.clientX - box.left, e.clientY - box.top);
@@ -298,7 +301,7 @@ export class Viewport {
     };
     let best: { ref: EdgeRef; distance: number } | null = null;
     for (const panel of this.shown.panels) {
-      if (!panel.rectangular) continue;
+      if (!panel.rectangular && !anyOutline) continue;
       for (const edge of panel.edges) {
         // Measure to the edge's top line, which is the one facing the viewer.
         const a = onScreen(inSpace(panel, edge.from, panel.thickness));
