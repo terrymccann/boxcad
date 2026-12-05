@@ -127,6 +127,30 @@ enum Command {
         #[arg(long)]
         divider_thickness: Option<f64>,
     },
+    /// Write a project of test corners: for each angle, two short walls that
+    /// meet at it with finger joints, and a flat gauge to hold inside them.
+    Corners {
+        /// Where to write the project, for example corners.boxcad
+        path: PathBuf,
+        /// The angles to make, in degrees, measured inside the corner
+        #[arg(long, value_delimiter = ',', default_values_t = [60.0, 90.0, 108.0, 120.0, 135.0])]
+        angles: Vec<f64>,
+        /// How high the walls are, in mm
+        #[arg(long, default_value_t = 40.0)]
+        height: f64,
+        /// How long the shortest pair of walls is, in mm. Each angle after the first is 5 mm longer
+        #[arg(long, default_value_t = 50.0)]
+        length: f64,
+        /// Material thickness in mm
+        #[arg(long, default_value_t = 3.0)]
+        thickness: f64,
+        /// Laser kerf in mm
+        #[arg(long, default_value_t = 0.15)]
+        kerf: f64,
+        /// The room a snug joint is given in this material, in mm
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        clearance: f64,
+    },
     /// Write the fit test strip for a material of some thickness: two rows of
     /// slots and a key, cut as drawn, to find the kerf and the snug fit.
     FitTest {
@@ -193,6 +217,7 @@ fn main() -> ExitCode {
             let shape = BoxShape { a: [0.0, 0.0], b: [width, length], height, floor, raised };
             sample_box(&path, shape, thickness, kerf, dividers, crossing, [floor_thickness, divider_thickness])
         }
+        Command::Corners { path, angles, height, length, thickness, kerf, clearance } => corners(&path, &angles, height, length, [thickness, kerf, clearance]),
         Command::Info { path } => info(&path),
         Command::Outlines { path } => outlines(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
@@ -237,6 +262,24 @@ fn sample_box(
     boxcad_core::sample::recut(&mut history, floor_thickness, divider_thickness)?;
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
+    Ok(())
+}
+
+fn corners(path: &Path, angles: &[f64], height: f64, length: f64, [thickness, kerf, clearance]: [f64; 3]) -> Outcome {
+    use boxcad_core::sample::TestCorner;
+    // A square corner is turned on the ground, so that it too is cut by the
+    // code for turned panels and can be set against the others.
+    let corners: Vec<TestCorner> = angles
+        .iter()
+        .enumerate()
+        .map(|(k, &angle)| TestCorner { angle, length: length + 5.0 * k as f64, marks: k as u32 + 1, turned: if (angle - 90.0).abs() < 1e-9 { 30.0 } else { 0.0 } })
+        .collect();
+    let history = boxcad_core::sample::test_corners(&corners, height, thickness, kerf, clearance)?;
+    file::save(path, history.document())?;
+    println!("Wrote {}", path.display());
+    for corner in &corners {
+        println!("  {} degrees: walls {} mm long, {} hole{} in each piece", corner.angle, corner.length, corner.marks, if corner.marks == 1 { "" } else { "s" });
+    }
     Ok(())
 }
 
@@ -318,6 +361,8 @@ fn info(path: &Path) -> Outcome {
         };
         let chosen = if j.chosen { format!("{fit}, as chosen") } else { String::new() };
         let how = if j.meeting == boxcad_core::joints::Meeting::Cross { "crossing" } else { "into" };
+        // Only a corner between turned panels is at anything but a right angle.
+        let how = if (j.angle - 90.0).abs() > 1e-6 { format!("meets at {:.1} degrees", j.angle) } else { how.to_owned() };
         println!("    {} {how} {}: {:.2} mm long, {made}{chosen}", j.names[0], j.names[1], j.length);
         if let Some(problem) = &j.problem {
             println!("      {problem}");

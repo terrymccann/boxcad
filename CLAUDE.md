@@ -38,6 +38,7 @@ ui/                   TypeScript and Three.js interface
 scripts/bump.sh       sets the version everywhere
 scripts/shots/        helpers for checking the interface in a headless browser
 scripts/sweep.sh      the 900-box sweep, and sweep-baseline.txt, the record it is checked against
+scripts/sweep-corners.sh  the sweep of corners between turned walls, at every polygon angle
 docs/                 user guide notes, and how a release is made
 ```
 
