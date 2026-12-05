@@ -84,8 +84,14 @@ pub enum SessionError {
     NotADivider,
     #[error("That would put the divider outside the space it divides")]
     DividerOutside,
-    #[error("Walls can only be raised on a rectangular panel lying flat")]
+    #[error("Walls can only be raised on a panel lying flat")]
     NotAFloor,
+    #[error("A wall can only stand on a straight edge")]
+    NotAStraightEdge,
+    #[error("{0} stands on a floor that is not a rectangle, so it cannot be pulled in or out or made longer. Its top edge can still be pulled to change its height")]
+    FollowsItsFloor(String),
+    #[error("{0} is turned to the others, and a divider can only stand against a wall that is squared up")]
+    TurnedWall(String),
     #[error("That floor already has a wall on every edge chosen")]
     AlreadyWalled,
 }
@@ -882,7 +888,15 @@ impl History {
         }
         let mut free = Vec::new();
         for &edge in edges {
-            let side = side_of(outline, edge).ok_or(SessionError::NoSuchEdge)?;
+            // On a rectangular floor a wall is named for its side.
+            let side = side_of(outline, edge);
+            if side.is_none() {
+                match outline.entities.iter().find(|e| e.id == edge).map(|e| &e.shape) {
+                    Some(crate::model::Shape::Line { .. }) if crate::attach::has_edge(document, floor, edge) => {}
+                    Some(_) => return Err(SessionError::NotAStraightEdge),
+                    None => return Err(SessionError::NoSuchEdge),
+                }
+            }
             let walled = document.attachments.iter().any(|a| a.to == floor && a.edge == edge);
             if !walled && !free.iter().any(|(e, _)| *e == edge) {
                 free.push((edge, side));
@@ -895,13 +909,19 @@ impl History {
         let mut edits = Vec::new();
         let mut walls = Vec::new();
         let mut key = None;
+        // Walls with no side to be named for are numbered, on from the highest "Wall" there is.
+        let mut numbered = self.document().panels.iter().filter_map(|p| p.name.strip_prefix("Wall ")?.parse::<u32>().ok()).max().unwrap_or(0);
         for (edge, side) in free {
-            let name = self.fresh_name(match side {
-                Side::MinY => "Front wall",
-                Side::MaxY => "Back wall",
-                Side::MinX => "Left wall",
-                Side::MaxX => "Right wall",
-            });
+            let name = match side {
+                Some(Side::MinY) => self.fresh_name("Front wall"),
+                Some(Side::MaxY) => self.fresh_name("Back wall"),
+                Some(Side::MinX) => self.fresh_name("Left wall"),
+                Some(Side::MaxX) => self.fresh_name("Right wall"),
+                None => {
+                    numbered += 1;
+                    format!("Wall {numbered}")
+                }
+            };
             let sketch_id = SketchId(self.allocate_id());
             let sides = std::array::from_fn(|_| EntityId(self.allocate_id()));
             // Drawn anywhere at the right height; its attachment then puts it in place.
@@ -961,6 +981,11 @@ impl History {
     pub fn add_divider_reaching(&mut self, from: PanelId, point: [f64; 3], far: bool) -> Result<PanelId, SessionError> {
         let document = self.document();
         let pressed = document.panel(from).ok_or(SessionError::NoSuchPanel)?;
+        // An upright rectangle that is not squared up with the world's axes.
+        let plane = document.sketch(pressed.sketch).ok_or(SessionError::NoSuchPanel)?.plane;
+        if crate::joints::solid_of(document, from).is_none() && plane.y_axis == [0.0, 0.0, 1.0] && plane.x_axis[2] == 0.0 {
+            return Err(SessionError::TurnedWall(pressed.name.clone()));
+        }
         let wall = crate::joints::solid_of(document, from).ok_or(SessionError::NotAWall)?;
         if wall.normal == 2 || !point.iter().all(|v| v.is_finite()) {
             return Err(SessionError::NotAWall);
@@ -1197,7 +1222,7 @@ impl History {
         }
         let edit = match attachment_of(document, id) {
             // A wall on a floor changes through its floor.
-            Some(attachment) => match self.through_floor(attachment, sketch, now, wanted, 0.0) {
+            Some(attachment) => match self.through_floor(attachment, sketch, now, wanted, 0.0)? {
                 Some(edit) => edit,
                 None => return Ok(()),
             },
@@ -1208,19 +1233,37 @@ impl History {
 
     /// A change asked of an attached wall, as an edit to its floor and to the
     /// wall's own height. `None` if it changes nothing.
-    fn through_floor(&self, attachment: &Attachment, sketch: &Sketch, now: Rect, wanted: Rect, out: f64) -> Option<Edit> {
+    ///
+    /// Only a rectangular floor can be changed this way. On any other, a wall
+    /// can be made taller or shorter at its top edge and nothing else: pulling
+    /// one edge of such a floor outward would bend its outline out of shape.
+    fn through_floor(&self, attachment: &Attachment, sketch: &Sketch, now: Rect, wanted: Rect, out: f64) -> Result<Option<Edit>, SessionError> {
         let document = self.document();
-        let (floor_rect, height) = floor_for_wall(document, attachment, wanted, out, SMALLEST_DRAGGED)?;
+        if !crate::attach::is_rectangular_floor(document, attachment.to) {
+            let only_its_top = out == 0.0 && wanted.min == now.min && wanted.max[0] == now.max[0];
+            if !only_its_top {
+                let name = document.panel(attachment.panel).map_or_else(String::new, |p| p.name.clone());
+                return Err(SessionError::FollowsItsFloor(name));
+            }
+            let height = (wanted.max[1] - now.min[1]).max(SMALLEST_DRAGGED);
+            if height == now.length() {
+                return Ok(None);
+            }
+            let taller = Rect { min: now.min, max: [now.max[0], now.min[1] + height] };
+            return Ok(reshaped(sketch, taller).map(|taller| Edit::Replace(Item::Sketch(taller))));
+        }
+        let Some((floor_rect, height)) = floor_for_wall(document, attachment, wanted, out, SMALLEST_DRAGGED) else { return Ok(None) };
         let mut edits = Vec::new();
-        let floor = floor_redrawn(document, attachment.to, floor_rect)?;
+        let Some(floor) = floor_redrawn(document, attachment.to, floor_rect) else { return Ok(None) };
         if document.sketch(floor.id) != Some(&floor) {
             edits.push(Edit::Replace(Item::Sketch(floor)));
         }
         if height != now.length() {
             let taller = Rect { min: now.min, max: [now.max[0], now.min[1] + height] };
-            edits.push(Edit::Replace(Item::Sketch(reshaped(sketch, taller)?)));
+            let Some(taller) = reshaped(sketch, taller) else { return Ok(None) };
+            edits.push(Edit::Replace(Item::Sketch(taller)));
         }
-        (!edits.is_empty()).then_some(Edit::Group(edits))
+        Ok((!edits.is_empty()).then_some(Edit::Group(edits)))
     }
 
     /// Make an edit together with whatever attached walls must do to follow
@@ -1409,10 +1452,12 @@ impl History {
         let edit = match attachment_of(self.document(), id) {
             // A wall on a floor can only go in or out, and takes the floor's edge with it.
             Some(attachment) => {
-                let Some(side) = side_of_attachment(self.document(), attachment) else { return Ok(()) };
+                let Some(side) = side_of_attachment(self.document(), attachment) else {
+                    return Err(SessionError::FollowsItsFloor(panel.name.clone()));
+                };
                 let (axis, direction) = outward(side);
                 let now = rect_of(sketch).ok_or(SessionError::NotRectangular)?;
-                match self.through_floor(attachment, sketch, now, now, by[axis] * direction) {
+                match self.through_floor(attachment, sketch, now, now, by[axis] * direction)? {
                     Some(edit) => edit,
                     None => return Ok(()),
                 }
@@ -2292,7 +2337,7 @@ mod tests {
         let upright = h.add_panel_on(Plane::facing_front(0.0), [0.0, 0.0], [100.0, 50.0]).unwrap();
         h.end_stroke();
         let edge = h.snapshot().scene.panels[0].edges[0].id;
-        assert_eq!(h.add_walls(upright, &[edge], 50.0).unwrap_err().to_string(), "Walls can only be raised on a rectangular panel lying flat");
+        assert_eq!(h.add_walls(upright, &[edge], 50.0).unwrap_err().to_string(), "Walls can only be raised on a panel lying flat");
         let floor = h.add_floor([0.0, 100.0], [200.0, 220.0]).unwrap();
         h.end_stroke();
         let own = h.snapshot().scene.panels[1].edges[0].id;
@@ -3340,5 +3385,262 @@ mod tests {
             serde_json::to_value(s).unwrap()["license"],
             serde_json::json!({ "state": "licensed", "name": "Ada Maker", "updates_until": "2027-11-28" })
         );
+    }
+
+    /// A floor with these corners, drawn by hand, and the ids of its edges.
+    fn floor_with_corners(h: &mut History, corners: &[[f64; 2]]) -> (PanelId, Vec<EntityId>) {
+        use crate::model::{Entity, Shape};
+        let sketch = SketchId(h.allocate_id());
+        let entities: Vec<Entity> = (0..corners.len()).map(|i| Entity { id: EntityId(h.allocate_id()), shape: Shape::Line { from: corners[i], to: corners[(i + 1) % corners.len()] } }).collect();
+        let edges = entities.iter().map(|e| e.id).collect();
+        let material = h.document().materials[0].id;
+        let floor = Panel { id: PanelId(h.allocate_id()), name: "Floor".into(), sketch, material, thickness_side: ThicknessSide::Positive };
+        let id = floor.id;
+        let outline = Sketch { id: sketch, name: "Floor outline".into(), plane: Plane::ground(), entities };
+        h.apply("Draw floor", Edit::Group(vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(floor))])).unwrap();
+        (id, edges)
+    }
+
+    /// Where a panel's outline is seen from above, on each of its two faces.
+    /// A view's origin is on the face its thickness grows from, along its normal.
+    fn from_above(view: &crate::PanelView) -> Vec<[f64; 2]> {
+        view.outline.iter().flat_map(|p| [0.0, view.thickness].map(|d| [0, 1].map(|k| view.origin[k] + view.x_axis[k] * p[0] + view.y_axis[k] * p[1] + view.normal[k] * d))).collect()
+    }
+
+    /// How many panels fill a point in space, going by their outlines with the joints cut.
+    fn panels_filling(scene: &crate::Scene, point: [f64; 3]) -> usize {
+        let inside = |polygon: &[[f64; 2]], p: [f64; 2]| {
+            let mut within = false;
+            for i in 0..polygon.len() {
+                let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+                if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                    within = !within;
+                }
+            }
+            within
+        };
+        scene
+            .panels
+            .iter()
+            .filter(|view| {
+                let d = [0, 1, 2].map(|k| point[k] - view.origin[k]);
+                let dot = |axis: [f64; 3]| d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                let at = [dot(view.x_axis), dot(view.y_axis)];
+                dot(view.normal) > 0.0 && dot(view.normal) < view.thickness && inside(&view.outline, at) && !view.holes.iter().any(|hole| inside(hole, at))
+            })
+            .count()
+    }
+
+    #[test]
+    fn walls_stand_on_every_edge_of_a_six_sided_floor_and_make_a_box_of_outside_sizes() {
+        let h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let scene = h.snapshot().scene;
+        assert_eq!(scene.panels.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Floor", "Wall 1", "Wall 2", "Wall 3", "Wall 4", "Wall 5", "Wall 6"]);
+        assert_eq!(h.document().attachments.len(), 6);
+        // Six walls on the floor and six corners between them, all with fingers.
+        assert_eq!(scene.joints.len(), 12);
+        assert!(scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.problem.is_none()), "{:#?}", scene.joints);
+        assert_eq!(scene.joints.iter().filter(|j| (j.angle - 120.0).abs() < 1e-9).count(), 6);
+        // The floor's corners are 60 mm from its centre at (60, 60), so each edge is 60 mm long.
+        let floor = &scene.panels[0];
+        let inside_the_floor = |p: [f64; 2]| {
+            // Inside every edge line of the floor as drawn, by a hair's allowance.
+            let corners: Vec<[f64; 2]> = (0..6).map(|k| { let a = (60.0 * f64::from(k) - 120.0f64).to_radians(); [60.0 + 60.0 * a.cos(), 60.0 + 60.0 * a.sin()] }).collect();
+            (0..6).all(|i| { let (a, b) = (corners[i], corners[(i + 1) % 6]); (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= -1e-9 })
+        };
+        assert!(floor.outline.iter().all(|p| inside_the_floor(*p)), "the floor's notches go inward");
+        for wall in &scene.panels[1..] {
+            // Outside sizes: no part of any wall, fingers included, is outside the floor's outline.
+            assert!(from_above(wall).into_iter().all(inside_the_floor), "{} is outside the floor", wall.name);
+            // Each stands on the floor and reaches the box height of 50 mm.
+            assert_eq!(wall.origin[2], 0.0);
+            let heights: Vec<f64> = wall.outline.iter().map(|p| p[1]).collect();
+            assert_eq!(heights.iter().copied().fold(f64::INFINITY, f64::min), 0.0, "its tabs go down through the floor to the ground");
+            assert_eq!(heights.iter().copied().fold(f64::NEG_INFINITY, f64::max), 50.0);
+            // Drawn from where its inside face meets its neighbour's at each end:
+            // 60 mm less 3 × tan 30° at each end.
+            assert!((wall.size[0] - (60.0 - 2.0 * 3.0 * 30f64.to_radians().tan())).abs() < 1e-9 && wall.size[1] == 47.0, "{:?}", wall.size);
+            assert_eq!(wall.stands_on.map(|on| on.panel), Some(floor.id));
+        }
+        // The walls are all cut alike.
+        let first = &scene.panels[1].outline;
+        for wall in &scene.panels[2..] {
+            assert_eq!(wall.outline.len(), first.len(), "{}", wall.name);
+            assert!(wall.outline.iter().zip(first).all(|(a, b)| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9), "{}", wall.name);
+        }
+    }
+
+    #[test]
+    fn boxes_of_three_to_twelve_sides_are_jointed_all_round_and_nothing_overlaps() {
+        for sides in 3..=12u32 {
+            for thickness in [1.5, 3.0, 6.0] {
+                let radius = 80.0;
+                let h = crate::sample::polygon_box(sides, radius, 60.0, thickness, 0.0, 0.0).unwrap();
+                let scene = h.snapshot().scene;
+                let what = format!("{sides} sides in {thickness} mm");
+                assert_eq!(scene.joints.len(), 2 * sides as usize, "{what}");
+                assert!(scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.problem.is_none()), "{what}: {:#?}", scene.joints.iter().filter(|j| j.problem.is_some()).collect::<Vec<_>>());
+                // No point in space is in two panels. Sampled round the rim, where everything meets.
+                let (mut twice, mut once) = (0, 0);
+                for step in 0..1440 {
+                    let turn = (f64::from(step) * 0.25 + 0.07).to_radians();
+                    let mut reach = radius - 3.5 * thickness;
+                    while reach < radius + 0.5 {
+                        for z in [0.37, thickness * 0.5, thickness - 0.11, thickness + 0.4, 7.3, 21.9, 44.1, 59.3] {
+                            match panels_filling(&scene, [radius + reach * turn.cos(), radius + reach * turn.sin(), z]) {
+                                0 => {}
+                                1 => once += 1,
+                                _ => twice += 1,
+                            }
+                        }
+                        reach += thickness * 0.19;
+                    }
+                }
+                assert!(once > 1000 && twice == 0, "{what}: {twice} points are in two panels, {once} in one");
+            }
+        }
+    }
+
+    #[test]
+    fn walls_on_a_floor_of_any_outline_follow_it_and_keep_the_box_height() {
+        let mut h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let floor = h.document().panels[0].id;
+        let before = named(&h, "Wall 3");
+        // The floor leads: moved, it carries its walls.
+        h.move_panel(floor, [25.0, -10.0, 0.0], false).unwrap();
+        let after = named(&h, "Wall 3");
+        assert!((after.origin[0] - before.origin[0] - 25.0).abs() < 1e-9 && (after.origin[1] - before.origin[1] + 10.0).abs() < 1e-9);
+        assert_eq!(after.size, before.size);
+        // A thicker floor takes its extra thickness out of the walls: the box stays 50 mm high.
+        let thicker = h.add_material(&crate::library::LibraryEntry { name: "Thick ply".into(), thickness: 9.0, ..crate::library::LibraryEntry::of(&h.document().materials[0]) }).unwrap();
+        h.set_panels_material(&[floor], thicker).unwrap();
+        let wall = named(&h, "Wall 3");
+        assert_eq!(wall.size[1], 41.0);
+        assert_eq!(wall.outline.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max), 50.0);
+        assert!(h.snapshot().scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger), "{:#?}", h.snapshot().scene.joints);
+        h.undo();
+        assert_eq!(named(&h, "Wall 3").size[1], 47.0);
+        // One wall cut from thicker stock: its neighbours stop further from the corners they share with it.
+        let third = named(&h, "Wall 3").id;
+        h.set_panels_material(&[third], thicker).unwrap();
+        let short = 60.0 - 3.0 * 30f64.to_radians().tan() - (9.0 + 3.0 * 120f64.to_radians().cos()) / 120f64.to_radians().sin();
+        assert!((named(&h, "Wall 2").size[0] - short).abs() < 1e-9 && (named(&h, "Wall 4").size[0] - short).abs() < 1e-9, "{:?}", named(&h, "Wall 2").size);
+        assert!((named(&h, "Wall 5").size[0] - before.size[0]).abs() < 1e-9);
+        // Deleting a wall lets its neighbours run to the corners it shared with them.
+        h.delete_panel(third).unwrap();
+        assert!((named(&h, "Wall 2").size[0] - (60.0 - 3.0 * 30f64.to_radians().tan())).abs() < 1e-9, "{:?}", named(&h, "Wall 2").size);
+        assert_eq!(h.document().attachments.len(), 5);
+    }
+
+    #[test]
+    fn a_wall_on_a_floor_that_is_not_a_rectangle_can_only_change_height() {
+        let mut h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let wall = named(&h, "Wall 2");
+        let saved = h.document().clone();
+        // Pulled sideways, or by an end or its foot, it is refused and says why.
+        let refusal = "Wall 2 stands on a floor that is not a rectangle, so it cannot be pulled in or out or made longer. Its top edge can still be pulled to change its height";
+        assert_eq!(h.move_panel(wall.id, [10.0, 0.0, 0.0], false).unwrap_err().to_string(), refusal);
+        let edge = |from_y: f64, to_y: f64| wall.edges.iter().find(|e| e.from[1] == from_y && e.to[1] == to_y).unwrap().id;
+        let (foot, end, top) = (edge(3.0, 3.0), edge(3.0, 50.0), edge(50.0, 50.0));
+        assert_eq!(h.move_panel_edge(wall.id, end, [70.0, 20.0], false).unwrap_err().to_string(), refusal);
+        assert_eq!(h.move_panel_edge(wall.id, foot, [30.0, 10.0], false).unwrap_err().to_string(), refusal);
+        assert_eq!(h.document(), &saved);
+        // Its top edge changes its height, and only its own.
+        h.move_panel_edge(wall.id, top, [30.0, 70.0], false).unwrap();
+        assert_eq!(named(&h, "Wall 2").size[1], 67.0);
+        assert_eq!(named(&h, "Wall 3").size[1], 47.0);
+        // All the walls can be given a box height together, as on any floor.
+        let walls: Vec<PanelId> = h.document().panels[1..].iter().map(|p| p.id).collect();
+        h.set_walls_height(&walls, 30.0, false).unwrap();
+        assert!(walls.iter().all(|&id| h.snapshot().scene.panels.iter().find(|p| p.id == id).unwrap().size[1] == 27.0));
+    }
+
+    #[test]
+    fn a_divider_is_refused_against_a_turned_wall_and_stands_between_squared_up_ones() {
+        let mut h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        // Wall 1 runs along the front edge and wall 4 along the back: both squared up. Wall 2 is turned.
+        let (front, turned) = (named(&h, "Wall 1"), named(&h, "Wall 2"));
+        assert_eq!(h.add_divider(turned.id, [100.0, 20.0, 25.0]).unwrap_err().to_string(), "Wall 2 is turned to the others, and a divider can only stand against a wall that is squared up");
+        let divider = h.add_divider(front.id, [60.0, 11.0, 25.0]).unwrap();
+        h.end_stroke();
+        let view = h.snapshot().scene.panels.into_iter().find(|p| p.id == divider).unwrap();
+        assert_eq!(view.divides.map(|d| d.between), Some([front.id, named(&h, "Wall 4").id]));
+    }
+
+    #[test]
+    fn walls_are_raised_only_on_straight_edges_and_run_to_a_corner_with_no_wall_beyond_it() {
+        use crate::model::{Entity, Shape};
+        // A floor with one rounded corner: four lines and an arc.
+        let mut h = new_design();
+        let sketch = SketchId(h.allocate_id());
+        let shapes = [
+            Shape::Line { from: [0.0, 0.0], to: [100.0, 0.0] },
+            Shape::Line { from: [100.0, 0.0], to: [100.0, 60.0] },
+            Shape::Arc { center: [80.0, 60.0], radius: 20.0, start_angle: 0.0, end_angle: 90.0 },
+            Shape::Line { from: [80.0, 80.0], to: [0.0, 80.0] },
+            Shape::Line { from: [0.0, 80.0], to: [0.0, 0.0] },
+        ];
+        let entities: Vec<Entity> = shapes.into_iter().map(|shape| Entity { id: EntityId(h.allocate_id()), shape }).collect();
+        let ids: Vec<EntityId> = entities.iter().map(|e| e.id).collect();
+        let material = h.document().materials[0].id;
+        let floor = Panel { id: PanelId(h.allocate_id()), name: "Floor".into(), sketch, material, thickness_side: ThicknessSide::Positive };
+        let floor_id = floor.id;
+        h.apply("Draw floor", Edit::Group(vec![Edit::add(Item::Sketch(Sketch { id: sketch, name: "Floor outline".into(), plane: Plane::ground(), entities })), Edit::add(Item::Panel(floor))])).unwrap();
+        assert_eq!(h.add_walls(floor_id, &[ids[2]], 40.0).unwrap_err().to_string(), "A wall can only stand on a straight edge");
+        // A wall on the right edge alone runs the edge's whole length: from the
+        // square corner, where no wall stands beyond it, to where the curve starts.
+        h.add_walls(floor_id, &[ids[1]], 40.0).unwrap();
+        h.end_stroke();
+        assert_eq!(named(&h, "Wall 1").size, [60.0, 37.0]);
+        // With a wall on the front edge too, the two share the corner: each stops 3 mm short of it.
+        h.add_walls(floor_id, &[ids[0]], 40.0).unwrap();
+        h.end_stroke();
+        assert_eq!(named(&h, "Wall 1").size, [57.0, 37.0]);
+        assert_eq!(named(&h, "Wall 2").size, [97.0, 37.0]);
+        let joints = h.snapshot().scene.joints;
+        assert_eq!(joints.len(), 3);
+        assert!(joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.problem.is_none()), "{joints:#?}");
+    }
+
+    #[test]
+    fn walls_round_an_l_shaped_floor_share_its_outward_corners_and_touch_at_its_inside_one() {
+        let mut h = new_design();
+        let (floor, edges) = floor_with_corners(&mut h, &[[0.0, 0.0], [120.0, 0.0], [120.0, 60.0], [60.0, 60.0], [60.0, 100.0], [0.0, 100.0]]);
+        h.add_walls(floor, &edges, 40.0).unwrap();
+        h.end_stroke();
+        // Every wall stops 3 mm short of each outward corner, and runs right to the inside corner.
+        let lengths: Vec<f64> = (1..=6).map(|k| named(&h, &format!("Wall {k}")).size[0]).collect();
+        assert_eq!(lengths, [114.0, 54.0, 57.0, 37.0, 54.0, 94.0]);
+        let scene = h.snapshot().scene;
+        // Six walls on the floor and six corners between walls, all with fingers:
+        // at the inside corner too, where the two walls' fingers share the
+        // square of floor just past the corner.
+        assert_eq!(scene.joints.len(), 12);
+        assert!(scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.problem.is_none() && j.angle == 90.0), "{:#?}", scene.joints);
+        assert!(scene.joints.iter().any(|j| j.names == ["Wall 3", "Wall 4"]));
+        // Nothing is in two panels anywhere, and no wall hangs over the floor's edge.
+        let floor_drawn = [[0.0, 0.0], [120.0, 0.0], [120.0, 60.0], [60.0, 60.0], [60.0, 100.0], [0.0, 100.0]];
+        let on_the_floor = |p: [f64; 2]| (p[0] >= -1e-9 && p[1] >= -1e-9) && ((p[0] <= 120.0 + 1e-9 && p[1] <= 60.0 + 1e-9) || (p[0] <= 60.0 + 1e-9 && p[1] <= 100.0 + 1e-9));
+        assert!(scene.panels[1..].iter().all(|wall| from_above(wall).into_iter().all(on_the_floor)));
+        let (mut x, mut twice, mut once) = (-2.03, 0, 0);
+        while x < 122.0 {
+            let mut y = -2.07;
+            while y < 102.0 {
+                for z in [0.4, 1.5, 2.8, 3.3, 9.1, 22.7, 39.6] {
+                    match panels_filling(&scene, [x, y, z]) {
+                        0 => {}
+                        1 => once += 1,
+                        _ => twice += 1,
+                    }
+                }
+                y += 0.61;
+            }
+            x += 0.59;
+        }
+        assert!(once > 10_000 && twice == 0, "{twice} points are in two panels");
+        let _ = floor_drawn;
+        // Undo takes the walls and their hold on the floor away together.
+        h.undo();
+        assert_eq!((h.document().panels.len(), h.document().attachments.len()), (1, 0));
     }
 }

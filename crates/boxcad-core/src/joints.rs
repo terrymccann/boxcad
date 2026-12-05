@@ -169,8 +169,12 @@ struct Part {
     /// in its own x and y. A curve is a run of short straight stretches.
     corners: Vec<[f64; 2]>,
     /// For each corner, the edge that runs from it to the next, if that
-    /// stretch is one a joint can be cut into.
+    /// stretch is a drawn line squared up with the panel's own x and y.
     edges: Vec<Option<Edge>>,
+    /// For each corner, the drawn line that runs from it to the next,
+    /// whichever way it runs. One that is not squared up can still be notched
+    /// where a turned wall stands along it.
+    lines: Vec<Option<EntityId>>,
     /// The holes drawn in it, each clockwise.
     holes: Vec<Vec<[f64; 2]>>,
     /// The rectangle its outline fits in.
@@ -220,11 +224,23 @@ impl Part {
         self.edges[edge].expect("features are only cut into straight edges").side
     }
 
-    /// Where an edge starts and ends along the axis it runs on, lowest first.
+    /// Where an edge starts and ends: along the axis it runs on, lowest
+    /// first, if it is squared up; otherwise as a distance from its first corner.
     fn reach(&self, edge: usize) -> (f64, f64) {
-        let axis = runs_along(self.side(edge));
-        let (a, b) = (self.corners[edge][axis], self.corners[(edge + 1) % self.corners.len()][axis]);
-        (a.min(b), a.max(b))
+        let (a, b) = (self.corners[edge], self.corners[(edge + 1) % self.corners.len()]);
+        match self.edges[edge] {
+            Some(squared) => {
+                let axis = runs_along(squared.side);
+                (a[axis].min(b[axis]), a[axis].max(b[axis]))
+            }
+            None => (0.0, (b[0] - a[0]).hypot(b[1] - a[1])),
+        }
+    }
+
+    /// The corners of the outline seen from above, for a panel that lies level.
+    fn seen_from_above(&self) -> Vec<[f64; 2]> {
+        let (ix, iy) = (self.own_axis(0), self.own_axis(1));
+        self.corners.iter().map(|c| [self.world(ix, c[ix]), self.world(iy, c[iy])]).collect()
     }
 
     /// Where an edge lies on the axis it faces along: the x or y all of it shares.
@@ -249,59 +265,67 @@ impl Part {
     /// one if it is flush along both.
     fn lands(&self, along: usize, from: f64, to: f64, across: usize, low: f64, high: f64) -> Vec<(f64, f64, Option<usize>)> {
         let (iu, iv) = (self.own_axis(along), self.own_axis(across));
-        let n = self.corners.len();
         let points: Vec<[f64; 2]> = self.corners.iter().map(|c| [self.world(iu, c[iu]), self.world(iv, c[iv])]).collect();
-        let side = |i: usize| (points[i], points[(i + 1) % n]);
-        // Where anything about the outline can change: at its corners, and
-        // where it passes through either edge of the band.
-        let mut stops = vec![from, to];
-        for i in 0..n {
-            let (a, b) = side(i);
-            stops.push(a[0]);
-            for v in [low, high] {
-                if (a[1] - v) * (b[1] - v) < 0.0 {
-                    stops.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
-                }
-            }
-        }
-        stops.retain(|&u| u >= from && u <= to);
-        stops.sort_by(f64::total_cmp);
-        let mut found: Vec<(f64, f64, Option<usize>)> = Vec::new();
-        for pair in stops.windows(2) {
-            let (start, end) = (pair[0], pair[1]);
-            if end - start <= TOLERANCE {
-                continue;
-            }
-            let u = (start + end) / 2.0;
-            // The outline's height where each of its sides passes this place.
-            let passing = (0..n).filter_map(|i| {
-                let (a, b) = side(i);
-                ((a[0] > u) != (b[0] > u)).then(|| (i, a[1] + (u - a[0]) / (b[0] - a[0]) * (b[1] - a[1])))
-            });
-            let (mut below_middle, mut cut_into, mut flush_low, mut flush_high) = (0, false, None, None);
-            for (i, v) in passing {
-                if v < (low + high) / 2.0 {
-                    below_middle += 1;
-                }
-                if v > low + TOLERANCE && v < high - TOLERANCE {
-                    cut_into = true;
-                } else if self.edges[i].is_some() && (v - low).abs() <= TOLERANCE {
-                    flush_low = Some(i);
-                } else if self.edges[i].is_some() && (v - high).abs() <= TOLERANCE {
-                    flush_high = Some(i);
-                }
-            }
-            if below_middle % 2 == 0 || cut_into {
-                continue;
-            }
-            let flush = flush_high.or(flush_low);
-            match found.last_mut() {
-                Some(last) if last.1 == start && last.2 == flush => last.1 = end,
-                _ => found.push((start, end, flush)),
-            }
-        }
-        found
+        landings(&points, |i| self.edges[i].is_some(), from, to, low, high)
     }
+}
+
+/// The stretches of `from..to` along the first of two axes where a band
+/// `low..high` wide on the second lies wholly inside an outline given in those
+/// axes. Each comes with the side of the outline the band lies flush along,
+/// if it does and a joint can be cut into that side: the high one if both.
+fn landings(points: &[[f64; 2]], jointable: impl Fn(usize) -> bool, from: f64, to: f64, low: f64, high: f64) -> Vec<(f64, f64, Option<usize>)> {
+    let n = points.len();
+    let side = |i: usize| (points[i], points[(i + 1) % n]);
+    // Where anything about the outline can change: at its corners, and
+    // where it passes through either edge of the band.
+    let mut stops = vec![from, to];
+    for i in 0..n {
+        let (a, b) = side(i);
+        stops.push(a[0]);
+        for v in [low, high] {
+            if (a[1] - v) * (b[1] - v) < 0.0 {
+                stops.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+            }
+        }
+    }
+    stops.retain(|&u| u >= from && u <= to);
+    stops.sort_by(f64::total_cmp);
+    let mut found: Vec<(f64, f64, Option<usize>)> = Vec::new();
+    for pair in stops.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if end - start <= TOLERANCE {
+            continue;
+        }
+        let u = (start + end) / 2.0;
+        // The outline's height where each of its sides passes this place.
+        let passing = (0..n).filter_map(|i| {
+            let (a, b) = side(i);
+            ((a[0] > u) != (b[0] > u)).then(|| (i, a[1] + (u - a[0]) / (b[0] - a[0]) * (b[1] - a[1])))
+        });
+        let (mut below_middle, mut cut_into, mut flush_low, mut flush_high) = (0, false, None, None);
+        for (i, v) in passing {
+            if v < (low + high) / 2.0 {
+                below_middle += 1;
+            }
+            if v > low + TOLERANCE && v < high - TOLERANCE {
+                cut_into = true;
+            } else if jointable(i) && (v - low).abs() <= TOLERANCE {
+                flush_low = Some(i);
+            } else if jointable(i) && (v - high).abs() <= TOLERANCE {
+                flush_high = Some(i);
+            }
+        }
+        if below_middle % 2 == 0 || cut_into {
+            continue;
+        }
+        let flush = flush_high.or(flush_low);
+        match found.last_mut() {
+            Some(last) if last.1 == start && last.2 == flush => last.1 = end,
+            _ => found.push((start, end, flush)),
+        }
+    }
+    found
 }
 
 /// A tab standing out from one edge of a panel, or a notch cut into it.
@@ -309,7 +333,9 @@ impl Part {
 struct Feature {
     /// The edge it is on: the corner the edge starts from.
     edge: usize,
-    /// Where it starts and ends along the edge, in the panel's own x or y.
+    /// Where it starts and ends along the edge: in the panel's own x or y if
+    /// the edge is squared up with them, and otherwise as distances from the
+    /// corner the edge starts from.
     from: f64,
     to: f64,
     /// How far it stands out. A notch goes the other way and is negative.
@@ -372,9 +398,10 @@ pub fn build(document: &Document) -> Built {
         for j in i + 1..parts.len() {
             let (Some(a), Some(b)) = (&parts[i], &parts[j]) else { continue };
             // Whichever of the two ends against the other, everywhere it does.
-            let (p, q, meetings) = match meet(a, b) {
+            let either = |p: &Part, q: &Part| meet(p, q).into_iter().chain(stands(p, q)).collect::<Vec<Met>>();
+            let (p, q, meetings) = match either(a, b) {
                 found if !found.is_empty() => (i, j, found),
-                _ => (j, i, meet(b, a)),
+                _ => (j, i, either(b, a)),
             };
             for met in meetings {
                 let (ending, carrying) = (parts[p].as_ref().expect("checked"), parts[q].as_ref().expect("checked"));
@@ -383,7 +410,7 @@ pub fn build(document: &Document) -> Built {
                 let mut view = JointView {
                     panels: [ending.id, carrying.id],
                     names: [ending.name.clone(), carrying.name.clone()],
-                    edges: [ending.edges[met.ending].map(|e| e.id), met.carrying.and_then(|c| carrying.edges[c]).map(|e| e.id)],
+                    edges: [ending.lines[met.ending], met.carrying.and_then(|c| carrying.lines[c])],
                     meeting: met.meeting,
                     kind: Made::Butt,
                     chosen: chosen.is_some(),
@@ -400,6 +427,7 @@ pub fn build(document: &Document) -> Built {
                 if wanted == JointKind::Finger {
                     let thickest = ending.thickness.max(carrying.thickness);
                     let count = match [ending, carrying].into_iter().find(|s| s.too_narrow()) {
+                        _ if met.footing.is_some() && met.carrying.is_none() => Err(format!("{} is turned on {}, so it can be jointed only along an edge of it", ending.name, carrying.name)),
                         Some(narrow) => {
                             if !too_narrow.contains(&narrow.name) {
                                 too_narrow.push(narrow.name.clone());
@@ -454,9 +482,16 @@ pub fn build(document: &Document) -> Built {
             for turn in turns(a, b) {
                 let (a, b) = (parts[i].as_ref().expect("checked"), parts[j].as_ref().expect("checked"));
                 // The first panel named has the fingers that stop short of both
-                // ends: the user's choice says which, and otherwise the earlier one.
+                // ends. The user's choice says which. Otherwise it is the one
+                // that meets the corner at the far end of its own x, so that
+                // walls set out one after another round a floor all come out
+                // alike; and if both do or neither does, the earlier one.
                 let chosen = document.joint_between(a.id, b.id);
-                let swapped = chosen.is_some_and(|c| c.a.panel == b.id);
+                let at_its_far_end = |part: &Part, end: usize| part.edges[end].is_some_and(|e| e.side == Side::MaxX);
+                let swapped = match chosen {
+                    Some(choice) => choice.a.panel == b.id,
+                    None => at_its_far_end(b, turn.ends[1]) && !at_its_far_end(a, turn.ends[0]),
+                };
                 let (first, second, f, g) = if swapped { (b, a, 1, 0) } else { (a, b, 0, 1) };
                 let wanted = chosen.map_or(JointKind::Finger, |j| j.kind);
                 let mut view = JointView {
@@ -572,6 +607,11 @@ struct Met {
     /// At a corner, the edge of the carrying panel the ending panel is flush with.
     carrying: Option<usize>,
     line: [[f64; 3]; 2],
+    /// For a wall turned on the floor it stands on: `from` and `to` are places
+    /// along the wall's own x, and this turns such a place into a distance
+    /// along the floor's edge, as the distance at the wall's origin and
+    /// whether the two run the same way (1) or opposite ways (-1).
+    footing: Option<(f64, f64)>,
 }
 
 /// Where two panels cross: each carries on through the other.
@@ -677,7 +717,55 @@ fn meet(p: &Part, q: &Part) -> Vec<Met> {
                 let mut end = start;
                 start[along] = from;
                 end[along] = to;
-                found.push(Met { meeting, along, from, to, ending, carrying, line: [start, end] });
+                found.push(Met { meeting, along, from, to, ending, carrying, line: [start, end], footing: None });
+            }
+        }
+    }
+    found
+}
+
+/// Everywhere the foot of an upright panel turned to the world's axes stands
+/// on a panel that lies level, or its head ends under one. A squared-up
+/// panel standing on another is found by [`meet`].
+fn stands(p: &Part, q: &Part) -> Vec<Met> {
+    let mut found = Vec::new();
+    let Some(up) = p.upright else { return found };
+    if p.squared || !q.squared || q.normal != 2 {
+        return found;
+    }
+    // The level panel's outline in the wall's own terms: along its x, and
+    // across its thickness from the face its outline is drawn on.
+    let floor = q.seen_from_above();
+    let seen: Vec<[f64; 2]> = floor.iter().map(|w| {
+        let d = [w[0] - up.origin[0], w[1] - up.origin[1]];
+        [d[0] * up.x[0] + d[1] * up.x[1], d[0] * up.out[0] + d[1] * up.out[1]]
+    }).collect();
+    for (side, face) in [(Side::MinY, q.hi[2]), (Side::MaxY, q.lo[2])] {
+        for ending in 0..p.edges.len() {
+            if !p.edges[ending].is_some_and(|e| e.side == side) || (up.base + p.level(ending) - face).abs() > TOLERANCE {
+                continue;
+            }
+            let (low, high) = p.reach(ending);
+            let landings = landings(&seen, |i| q.lines[i].is_some(), low, high, 0.0, p.thickness);
+            let several = landings.len() > 1;
+            for (from, to, carrying) in landings {
+                if several && to - from <= p.thickness + TOLERANCE {
+                    continue;
+                }
+                // How far along the floor's edge the wall's origin is, and which way the wall runs along it.
+                let footing = match carrying {
+                    Some(edge) => {
+                        let (a, b) = (floor[edge], floor[(edge + 1) % floor.len()]);
+                        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                        let along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+                        let start = (up.origin[0] - a[0]) * along[0] + (up.origin[1] - a[1]) * along[1];
+                        (start, (up.x[0] * along[0] + up.x[1] * along[1]).signum())
+                    }
+                    None => (0.0, 1.0),
+                };
+                let middle = |u: f64| [up.origin[0] + up.x[0] * u + up.out[0] * p.thickness / 2.0, up.origin[1] + up.x[1] * u + up.out[1] * p.thickness / 2.0, (q.lo[2] + q.hi[2]) / 2.0];
+                let meeting = if carrying.is_some() { Meeting::Corner } else { Meeting::Tee };
+                found.push(Met { meeting, along: 2, from, to, ending, carrying, line: [middle(from), middle(to)], footing: Some(footing) });
             }
         }
     }
@@ -869,6 +957,15 @@ fn cut(ending: &Part, carrying: &Part, met: &Met, count: u32, fit: Fit) -> (Vec<
     let mut slots = Vec::new();
     for i in (1..count).step_by(2) {
         let (from, to) = (met.from + width * f64::from(i), met.from + width * f64::from(i + 1));
+        if let Some((start, way)) = met.footing {
+            // Along the turned wall's foot the places are already in its own x.
+            tabs.push(Feature { edge: met.ending, from, to, out: carrying.thickness });
+            if let Some(edge) = met.carrying {
+                let (a, b) = (start + way * (from - ease), start + way * (to + ease));
+                notches.push(Feature { edge, from: a.min(b), to: a.max(b), out: -ending.thickness });
+            }
+            continue;
+        }
         let (a, b) = own_range(ending, met.along, from, to);
         tabs.push(Feature { edge: met.ending, from: a, to: b, out: carrying.thickness });
         // What receives the tab is wider than it by the carrying panel's clearance.
@@ -960,7 +1057,20 @@ fn shaped(part: &Part) -> Vec<[f64; 2]> {
     let mut points = Vec::with_capacity(part.corners.len() + 4 * part.features.len());
     for (index, corner) in part.corners.iter().enumerate() {
         points.push(*corner);
-        let Some(edge) = part.edges[index] else { continue };
+        let Some(edge) = part.edges[index] else {
+            // An edge that is not squared up: its features are placed by how
+            // far along it they are, and stand out to the right of the way round.
+            let next = part.corners[(index + 1) % part.corners.len()];
+            let length = (next[0] - corner[0]).hypot(next[1] - corner[1]);
+            let along = [(next[0] - corner[0]) / length, (next[1] - corner[1]) / length];
+            let at = |s: f64, out: f64| [corner[0] + along[0] * s + along[1] * out, corner[1] + along[1] * s - along[0] * out];
+            let mut on_edge: Vec<&Feature> = part.features.iter().filter(|f| f.edge == index).collect();
+            on_edge.sort_by(|a, b| a.from.total_cmp(&b.from));
+            for f in on_edge {
+                points.extend([at(f.from, 0.0), at(f.from, f.out), at(f.to, f.out), at(f.to, 0.0)]);
+            }
+            continue;
+        };
         let level = part.level(index);
         // How a place along the edge and a distance out from it become a
         // point, and whether going round the outline goes up the edge's axis.
@@ -1072,6 +1182,7 @@ fn part(document: &Document, id: PanelId) -> Option<Part> {
             Some(Edge { id, side })
         })
         .collect();
+    let lines = (0..count).map(|i| traced.outer[(first + i) % count].edge).collect();
     let extent = corners.iter().skip(1).fold(Rect { min: corners[0], max: corners[0] }, |r, p| Rect {
         min: [r.min[0].min(p[0]), r.min[1].min(p[1])],
         max: [r.max[0].max(p[0]), r.max[1].max(p[1])],
@@ -1108,6 +1219,7 @@ fn part(document: &Document, id: PanelId) -> Option<Part> {
         name: panel.name.clone(),
         corners,
         edges,
+        lines,
         holes: traced.holes,
         extent,
         thickness: material.thickness,

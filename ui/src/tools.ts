@@ -333,7 +333,10 @@ export class PushPullTool implements ViewTool {
     if (!wall?.stands_on || !grabbed) return edge;
     const lowest = Math.min(...wall.edges.map((each) => Math.min(each.from[1], each.to[1])));
     const isFoot = grabbed.from[1] === lowest && grabbed.to[1] === lowest;
-    return isFoot ? { panel: wall.stands_on.panel, edge: wall.stands_on.edge } : edge;
+    // Only a rectangular floor's edge can be pulled. On any other, the foot
+    // stays the wall's own, and pulling it is refused with the reason.
+    const floor = this.host.snapshot().scene.panels.find((p) => p.id === wall.stands_on!.panel);
+    return isFoot && floor?.rectangular ? { panel: wall.stands_on.panel, edge: wall.stands_on.edge } : edge;
   }
 
   down(e: PointerEvent): boolean {
@@ -617,7 +620,7 @@ export class WallsTool implements ViewTool {
   }
 
   hover(e: PointerEvent) {
-    const edge = this.host.viewport.edgeAt(e);
+    const edge = this.host.viewport.edgeAt(e, true);
     this.host.viewport.setHotEdge(edge && this.floorAt(edge.panel) ? edge : null);
   }
 
@@ -627,7 +630,7 @@ export class WallsTool implements ViewTool {
     const floor = hit && this.floorAt(hit.panel);
     if (!hit || !floor) return false;
     // Near one of its edges means that edge alone; anywhere else means all of them.
-    const edge = view.edgeAt(e);
+    const edge = view.edgeAt(e, true);
     const edges = edge?.panel === floor.id ? [edge.edge] : floor.edges.map((each) => each.id);
     const plane = view.uprightPlaneThrough(hit.point);
     const from = view.planePoint(e, plane);
@@ -720,10 +723,10 @@ export class WallsTool implements ViewTool {
     if (e) this.host.tag(`Box height ${formatLength(height, snapshot.display_units)}`, e);
   }
 
-  /** A panel that walls can stand on: a rectangle lying level. */
+  /** A panel that walls can stand on: one lying level, whatever its outline. */
   private floorAt(panel: number) {
     const view = this.host.snapshot().scene.panels.find((p) => p.id === panel);
-    return view && view.rectangular && Math.abs(view.normal[2]) > 0.99 ? view : null;
+    return view && Math.abs(view.normal[2]) > 0.99 ? view : null;
   }
 
   private units(): Units {

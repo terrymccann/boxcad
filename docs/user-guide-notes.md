@@ -40,6 +40,24 @@ the floor and into both walls it touches. Slots take the joint clearance on all
 four sides. A panel standing less than one thickness from the other's edge is
 too close for slots, and is butt-jointed with that reason.
 
+Where two upright walls turned to each other meet end to end, at a corner
+that need not be square, both walls share the corner: each has fingers where
+the other has gaps. Parts come off a laser with square edges, so such a corner
+cannot close completely, and the rule is that nothing stands proud of the
+outside of the box. At a square corner or a wider one, each finger reaches the
+outside corner and the other wall is cut back a little between its own fingers
+to let it past. At a sharper corner each finger stops at the other wall's
+outside face. Small V-shaped gaps show between the fingers; the floor, not the
+corner, holds the angle. Fingers are cut for corners from 60 to 150 degrees,
+measured inside: a three-sided box to a twelve-sided one. Outside that range,
+or where one wall is far thicker than the other, the corner is butt-jointed
+with the reason. Each finger is narrower than its place, and each gap wider,
+by half the material's clearance, so two walls of one material fit with the
+same room as at any finger joint.
+
+A turned wall is jointed to its floor with fingers along the floor's edge,
+which is notched to match, as a squared-up wall is.
+
 The Joint tool changes one joint at a time: finger or glued butt, a finger
 width to aim for, or an exact count. An exact count wins over a width. Pressing
 Finger again hands both back to the app.
@@ -100,6 +118,38 @@ the same outside.
 
 Deleting a floor frees its walls. A copy of a wall is free from the start.
 Boxes saved before this was built open as five separate panels.
+
+### Floors that are not rectangles
+
+A floor can have any outline, and the Walls tool raises a wall on any of its
+straight edges: press the floor for all of them, or one edge for one wall. A
+curved edge cannot carry a wall yet. No tool in the app draws such a floor
+yet; one comes from a file until the Polygon box tool and sketching are built.
+
+These walls are named Wall 1, Wall 2 and so on, round the floor. Each stands
+on the floor with its outside face level with the floor's edge, so the box's
+outside sizes are the floor's.
+
+At a corner of the floor two walls are treated alike. Neither runs past the
+other: each stops where its inside face meets the other's, and the joint
+between them shares the corner. This is so at a square corner of such a floor
+too, and at an inside corner, as an L-shaped floor has. A wall with no
+neighbour on the next edge runs to the corner. Walls round a floor of equal
+sides are all cut alike.
+
+The floor still leads. Move it and the box moves; make it thicker and the
+walls get shorter by as much, so the box keeps its height. Give one wall a
+thicker material and its neighbours shorten to make room for it.
+
+What cannot be done yet:
+
+- A wall on such a floor cannot be pulled in or out, or by its ends. On a
+  rectangle that moves the floor's edge; here it would bend the floor out of
+  shape. The app refuses and says so. Pulling the wall's top edge still
+  changes its height, and the box height can be typed for all of them.
+- Such a floor cannot be resized in the app.
+- A divider can only stand against a wall that is squared up with the grid.
+  Pressing a turned wall with the Divider tool is refused, with that reason.
 
 ## Dividers
 

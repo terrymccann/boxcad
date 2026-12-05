@@ -38,15 +38,17 @@ ui/                   TypeScript and Three.js interface
 scripts/bump.sh       sets the version everywhere
 scripts/shots/        helpers for checking the interface in a headless browser
 scripts/sweep.sh      the 900-box sweep, and sweep-baseline.txt, the record it is checked against
-scripts/sweep-corners.sh  the sweep of corners between turned walls, at every polygon angle
+scripts/sweep-corners.sh   the sweep of corners between turned walls, at every polygon angle
+scripts/sweep-polygons.sh  the sweep of boxes on floors of three to twelve equal sides
 docs/                 user guide notes, and how a release is made
 ```
 
 ## Rules
 
-- **One branch per task.** Never commit to the default branch. Push the branch;
-  Terry opens the pull request, merges it and pulls. Wait for him to say it is
-  merged before starting work that depends on it.
+- **One branch per task.** Never commit to the default branch. Push the branch
+  and create the pull request, with a description. Terry opens it, merges it
+  and pulls. Wait for him to say it is merged before starting work that
+  depends on it.
 - **Change only what is asked.** If a request seems to need a wider change,
   ask first and list exactly what would change.
 - **Core first.** Geometry lives in `boxcad-core` and is reachable from the

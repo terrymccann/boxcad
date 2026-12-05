@@ -127,6 +127,33 @@ enum Command {
         #[arg(long)]
         divider_thickness: Option<f64>,
     },
+    /// Write a project holding an open box with a floor of equal sides: the
+    /// floor, and a wall raised on each of its edges.
+    Polygon {
+        /// Where to write the project, for example hexagon.boxcad
+        path: PathBuf,
+        /// How many sides the box has
+        #[arg(long, default_value_t = 6)]
+        sides: u32,
+        /// How far each corner of the floor is from its centre, in mm
+        #[arg(long, default_value_t = 60.0)]
+        radius: f64,
+        /// Box height in mm, outside
+        #[arg(long, default_value_t = 50.0)]
+        height: f64,
+        /// Material thickness in mm
+        #[arg(long, default_value_t = 3.0)]
+        thickness: f64,
+        /// Laser kerf in mm
+        #[arg(long, default_value_t = 0.15)]
+        kerf: f64,
+        /// The room a snug joint is given in this material, in mm
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        clearance: f64,
+        /// Write the floor alone, to raise walls on in the app
+        #[arg(long)]
+        floor_only: bool,
+    },
     /// Write a project of test corners: for each angle, two short walls that
     /// meet at it with finger joints, and a flat gauge to hold inside them.
     Corners {
@@ -218,6 +245,7 @@ fn main() -> ExitCode {
             sample_box(&path, shape, thickness, kerf, dividers, crossing, [floor_thickness, divider_thickness])
         }
         Command::Corners { path, angles, height, length, thickness, kerf, clearance } => corners(&path, &angles, height, length, [thickness, kerf, clearance]),
+        Command::Polygon { path, sides, radius, height, thickness, kerf, clearance, floor_only } => polygon(&path, sides, [radius, height, thickness, kerf, clearance], floor_only),
         Command::Info { path } => info(&path),
         Command::Outlines { path } => outlines(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
@@ -260,6 +288,17 @@ fn sample_box(
 ) -> Outcome {
     let mut history = boxcad_core::sample::divided_box(shape, thickness, kerf, dividers, crossing)?;
     boxcad_core::sample::recut(&mut history, floor_thickness, divider_thickness)?;
+    file::save(path, history.document())?;
+    println!("Wrote {}", path.display());
+    Ok(())
+}
+
+fn polygon(path: &Path, sides: u32, [radius, height, thickness, kerf, clearance]: [f64; 5], floor_only: bool) -> Outcome {
+    let mut history = boxcad_core::sample::polygon_box(sides, radius, height, thickness, kerf, clearance)?;
+    if floor_only {
+        // The walls were its last undo step.
+        history.undo();
+    }
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());
     Ok(())
