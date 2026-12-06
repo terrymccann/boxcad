@@ -138,6 +138,15 @@ enum Command {
         /// How far each corner of the floor is from its centre, in mm
         #[arg(long, default_value_t = 60.0)]
         radius: f64,
+        /// Size the box by the length of one side instead, in mm
+        #[arg(long, conflicts_with_all = ["box_width", "box_length"])]
+        side_length: Option<f64>,
+        /// Size the box by its width instead: its reach from left to right, in mm
+        #[arg(long, conflicts_with = "box_length")]
+        box_width: Option<f64>,
+        /// Size the box by its length instead: from its front side straight across to the back, in mm
+        #[arg(long)]
+        box_length: Option<f64>,
         /// Box height in mm, outside
         #[arg(long, default_value_t = 50.0)]
         height: f64,
@@ -245,7 +254,11 @@ fn main() -> ExitCode {
             sample_box(&path, shape, thickness, kerf, dividers, crossing, [floor_thickness, divider_thickness])
         }
         Command::Corners { path, angles, height, length, thickness, kerf, clearance } => corners(&path, &angles, height, length, [thickness, kerf, clearance]),
-        Command::Polygon { path, sides, radius, height, thickness, kerf, clearance, floor_only } => polygon(&path, sides, [radius, height, thickness, kerf, clearance], floor_only),
+        Command::Polygon { path, sides, radius, side_length, box_width, box_length, height, thickness, kerf, clearance, floor_only } => {
+            use boxcad_core::boxes::PolygonSize;
+            let size = side_length.map(PolygonSize::SideLength).or(box_width.map(PolygonSize::BoxWidth)).or(box_length.map(PolygonSize::BoxLength)).unwrap_or(PolygonSize::Radius(radius));
+            polygon(&path, sides, size, [height, thickness, kerf, clearance], floor_only)
+        }
         Command::Info { path } => info(&path),
         Command::Outlines { path } => outlines(&path),
         Command::Serve { port, first_run, public_key } => serve(port, first_run, public_key),
@@ -293,11 +306,11 @@ fn sample_box(
     Ok(())
 }
 
-fn polygon(path: &Path, sides: u32, [radius, height, thickness, kerf, clearance]: [f64; 5], floor_only: bool) -> Outcome {
-    let mut history = boxcad_core::sample::polygon_box(sides, radius, height, thickness, kerf, clearance)?;
+fn polygon(path: &Path, sides: u32, size: boxcad_core::boxes::PolygonSize, [height, thickness, kerf, clearance]: [f64; 4], floor_only: bool) -> Outcome {
+    let mut history = boxcad_core::sample::polygon_box(sides, size, height, thickness, kerf, clearance)?;
     if floor_only {
-        // The walls were its last undo step.
-        history.undo();
+        let walls: Vec<boxcad_core::PanelId> = history.document().panels[1..].iter().map(|p| p.id).collect();
+        history.delete_panels(&walls)?;
     }
     file::save(path, history.document())?;
     println!("Wrote {}", path.display());

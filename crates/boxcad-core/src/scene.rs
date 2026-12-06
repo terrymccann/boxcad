@@ -25,6 +25,20 @@ pub struct EdgeView {
     pub to: [f64; 2],
 }
 
+/// A floor that is a polygon with equal sides and one side along the front:
+/// what its card shows, all as outside sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PolygonView {
+    pub sides: u32,
+    /// Its centre, in the world's x and y.
+    pub center: [f64; 2],
+    /// How far each corner is from the centre.
+    pub radius: f64,
+    pub side_length: f64,
+    pub box_width: f64,
+    pub box_length: f64,
+}
+
 /// The floor edge a wall stands on.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct StandsOn {
@@ -75,6 +89,9 @@ pub struct PanelView {
     pub rectangular: bool,
     /// The outline's straight edges.
     pub edges: Vec<EdgeView>,
+    /// The polygon its outline is, if it lies level and has equal sides with
+    /// one of them along the front. A square is one too.
+    pub polygon: Option<PolygonView>,
     /// The floor edge this panel stands on and follows, if it is a wall attached to a floor.
     pub stands_on: Option<StandsOn>,
     /// Where this panel stands between two others, if it is a divider held between them.
@@ -131,6 +148,7 @@ pub fn scene_of(document: &Document, built: &Built) -> Scene {
                 holes,
                 size,
                 rectangular: crate::rect::rect_of(sketch).is_some(),
+                polygon: crate::boxes::Polygon::of(sketch).map(|p| PolygonView { sides: p.sides, center: p.center, radius: p.radius, side_length: p.side_length(), box_width: p.box_width(), box_length: p.box_length() }),
                 edges,
                 stands_on: crate::attach::attachment_of(document, panel.id).map(|a| StandsOn { panel: a.to, edge: a.edge }),
                 divides: crate::attach::span_of(document, panel.id).and_then(|span| {

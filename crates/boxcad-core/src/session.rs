@@ -2,7 +2,7 @@
 //! shows, and the changes its controls make. Each change is one labelled edit,
 //! so it can be undone. The shell passes these straight through.
 
-use crate::boxes::{BoxError, BoxShape, FloorFit};
+use crate::boxes::{BoxError, BoxShape, FloorFit, Polygon, PolygonSize};
 use crate::edit::{Edit, EditError, Item, ItemId};
 use crate::export::Format;
 use crate::flat::{Flat, flat_of};
@@ -88,6 +88,8 @@ pub enum SessionError {
     NotAFloor,
     #[error("A wall can only stand on a straight edge")]
     NotAStraightEdge,
+    #[error("That floor is not a polygon with equal sides and one side along the front, so it cannot be resized this way")]
+    NotAPolygonBox,
     #[error("{0} stands on a floor that is not a rectangle, so it cannot be pulled in or out or made longer. Its top edge can still be pulled to change its height")]
     FollowsItsFloor(String),
     #[error("{0} is turned to the others, and a divider can only stand against a wall that is squared up")]
@@ -195,6 +197,25 @@ pub enum Request {
         floor: FloorFit,
         #[serde(default)]
         raised: f64,
+        in_drag: bool,
+    },
+    /// Start drawing a polygon box: a floor of `sides` equal sides about
+    /// `center` on the ground, one side along the front, with a wall standing
+    /// on every edge. `size` is any one of its outside sizes, and `height` is
+    /// the box height. This begins a drag.
+    AddPolygonBox { center: [f64; 2], sides: u32, size: PolygonSize, height: f64 },
+    /// Move or resize a polygon box by its floor, and give its walls a new
+    /// box height. Whatever is left out stays as it is. The number of sides
+    /// cannot be changed.
+    SetPolygonBox {
+        floor: PanelId,
+        #[serde(default)]
+        center: Option<[f64; 2]>,
+        #[serde(default)]
+        size: Option<PolygonSize>,
+        #[serde(default)]
+        height: Option<f64>,
+        #[serde(default)]
         in_drag: bool,
     },
     /// Start drawing a floor: a rectangular panel lying on the ground.
@@ -510,6 +531,8 @@ impl History {
                 self.set_box(panels, BoxShape { a, b, height, floor, raised }, in_drag)
             }
             Request::AddFloor { a, b } => self.add_floor(a, b).map(|_| ()),
+            Request::AddPolygonBox { center, sides, size, height } => self.add_polygon_box(center, sides, size, height).map(|_| ()),
+            Request::SetPolygonBox { floor, center, size, height, in_drag } => self.set_polygon_box(floor, center, size, height, in_drag),
             Request::AddWalls { floor, edges, height } => self.add_walls(floor, &edges, height).map(|_| ()),
             Request::SetWallsHeight { panels, height, in_drag } => self.set_walls_height(&panels, height, in_drag),
             Request::AddDivider { from, point, far } => self.add_divider_reaching(from, point, far).map(|_| ()),
@@ -906,12 +929,22 @@ impl History {
             return Err(SessionError::AlreadyWalled);
         }
 
+        let (edits, walls, key) = self.walls_on(floor, material, free, rise);
+        self.end_stroke();
+        self.commit("Raise walls", key, Edit::Group(edits))?;
+        Ok(walls)
+    }
+
+    /// The edits that add a wall `rise` high on each of these edges of a
+    /// floor, each holding on to it, with the new walls and the sketch of the
+    /// first. A wall on a rectangular floor is named for its side.
+    fn walls_on(&mut self, floor: PanelId, material: MaterialId, edges: Vec<(EntityId, Option<Side>)>, rise: f64) -> (Vec<Edit>, Vec<PanelId>, Option<ItemId>) {
         let mut edits = Vec::new();
         let mut walls = Vec::new();
         let mut key = None;
         // Walls with no side to be named for are numbered, on from the highest "Wall" there is.
         let mut numbered = self.document().panels.iter().filter_map(|p| p.name.strip_prefix("Wall ")?.parse::<u32>().ok()).max().unwrap_or(0);
-        for (edge, side) in free {
+        for (edge, side) in edges {
             let name = match side {
                 Some(Side::MinY) => self.fresh_name("Front wall"),
                 Some(Side::MaxY) => self.fresh_name("Back wall"),
@@ -932,9 +965,80 @@ impl History {
             key.get_or_insert(ItemId::Sketch(sketch_id));
             edits.extend([Edit::add(Item::Sketch(drawn)), Edit::add(Item::Panel(wall)), Edit::add(Item::Attachment(held))]);
         }
+        (edits, walls, key)
+    }
+
+    /// Start drawing a polygon box of the material being drawn in: a floor of
+    /// equal sides, one of them along the front, and a wall standing on every
+    /// edge and holding on to it. Returns the floor, then the walls going
+    /// counter-clockwise from the front. This begins a drag:
+    /// [`History::set_polygon_box`] with `in_drag` set is the same undo step.
+    pub fn add_polygon_box(&mut self, center: [f64; 2], sides: u32, size: PolygonSize, height: f64) -> Result<Vec<PanelId>, SessionError> {
+        let material = self.drawing_material().ok_or(SessionError::NoMaterial)?;
+        let (material, thickness) = (material.id, material.thickness);
+        let polygon = Polygon::sized(sides, center, size)?;
+        let rise = height - thickness;
+        if !(rise.is_finite() && rise > 0.0) {
+            return Err(BoxError::TooLow.into());
+        }
+        let name = self.fresh_name("Floor");
+        let sketch_id = SketchId(self.allocate_id());
+        let corners = polygon.corners();
+        let entities: Vec<crate::model::Entity> = (0..corners.len())
+            .map(|k| crate::model::Entity { id: EntityId(self.allocate_id()), shape: crate::model::Shape::Line { from: corners[k], to: corners[(k + 1) % corners.len()] } })
+            .collect();
+        let edges = entities.iter().map(|e| (e.id, None)).collect();
+        let outline = Sketch { id: sketch_id, name: format!("{name} outline"), plane: Plane::ground(), entities };
+        let floor = Panel { id: PanelId(self.allocate_id()), name, sketch: sketch_id, material, thickness_side: ThicknessSide::Positive };
+        let floor_id = floor.id;
+        let mut edits = vec![Edit::add(Item::Sketch(outline)), Edit::add(Item::Panel(floor))];
+        let (walls, ids, _) = self.walls_on(floor_id, material, edges, rise);
+        edits.extend(walls);
         self.end_stroke();
-        self.commit("Raise walls", key, Edit::Group(edits))?;
-        Ok(walls)
+        self.commit("Draw polygon box", Some(ItemId::Sketch(sketch_id)), Edit::Group(edits))?;
+        Ok(std::iter::once(floor_id).chain(ids).collect())
+    }
+
+    /// Move or resize a polygon box by its floor, and give the walls that
+    /// stand on it a new box height. Whatever is `None` stays as it is. The
+    /// floor keeps its edges' ids, and its walls follow it. With `in_drag`
+    /// set this is one moment of a drag.
+    pub fn set_polygon_box(&mut self, floor: PanelId, center: Option<[f64; 2]>, size: Option<PolygonSize>, height: Option<f64>, in_drag: bool) -> Result<(), SessionError> {
+        let document = self.document();
+        let panel = document.panel(floor).ok_or(SessionError::NoSuchPanel)?;
+        let sketch = document.sketch(panel.sketch).ok_or(SessionError::NoSuchPanel)?;
+        let now = Polygon::of(sketch).ok_or(SessionError::NotAPolygonBox)?;
+        let wanted = Polygon::sized(now.sides, center.unwrap_or(now.center), size.unwrap_or(PolygonSize::Radius(now.radius)))?;
+        let key = ItemId::Sketch(sketch.id);
+        let mut edits = Vec::new();
+        if wanted != now {
+            // Redrawn in the floor's own x and y, each line keeping its id.
+            let at = sketch.plane.origin;
+            let corners: Vec<[f64; 2]> = wanted.corners().iter().map(|c| [c[0] - at[0], c[1] - at[1]]).collect();
+            let mut redrawn = sketch.clone();
+            for (k, entity) in redrawn.entities.iter_mut().enumerate() {
+                entity.shape = crate::model::Shape::Line { from: corners[k], to: corners[(k + 1) % corners.len()] };
+            }
+            edits.push(Edit::Replace(Item::Sketch(redrawn)));
+        }
+        if let Some(height) = height {
+            let rise = height - crate::attach::floor_depth(document, floor).ok_or(SessionError::NotAFloor)?;
+            if !(rise.is_finite() && rise > 0.0) {
+                return Err(BoxError::TooLow.into());
+            }
+            for attachment in document.attachments.iter().filter(|a| a.to == floor) {
+                let Some(wall) = document.panel(attachment.panel).and_then(|wall| document.sketch(wall.sketch)) else { continue };
+                let Some(rect) = rect_of(wall) else { continue };
+                if rect.length() != rise {
+                    let taller = Rect { min: rect.min, max: [rect.max[0], rect.min[1] + rise] };
+                    edits.push(Edit::Replace(Item::Sketch(reshaped(wall, taller).ok_or(SessionError::NotRectangular)?)));
+                }
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        Ok(self.commit("Resize polygon box", in_drag.then_some(key), Edit::Group(edits))?)
     }
 
     /// Give walls that stand on a floor a new box height: from the floor's
@@ -3433,7 +3537,7 @@ mod tests {
 
     #[test]
     fn walls_stand_on_every_edge_of_a_six_sided_floor_and_make_a_box_of_outside_sizes() {
-        let h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let h = crate::sample::polygon_box(6, PolygonSize::Radius(60.0), 50.0, 3.0, 0.0, 0.0).unwrap();
         let scene = h.snapshot().scene;
         assert_eq!(scene.panels.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Floor", "Wall 1", "Wall 2", "Wall 3", "Wall 4", "Wall 5", "Wall 6"]);
         assert_eq!(h.document().attachments.len(), 6);
@@ -3441,11 +3545,12 @@ mod tests {
         assert_eq!(scene.joints.len(), 12);
         assert!(scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.problem.is_none()), "{:#?}", scene.joints);
         assert_eq!(scene.joints.iter().filter(|j| (j.angle - 120.0).abs() < 1e-9).count(), 6);
-        // The floor's corners are 60 mm from its centre at (60, 60), so each edge is 60 mm long.
+        // The floor's corners are 60 mm from its centre, so each edge is 60 mm long.
+        // It is drawn with its lowest and leftmost reach at the origin.
         let floor = &scene.panels[0];
         let inside_the_floor = |p: [f64; 2]| {
             // Inside every edge line of the floor as drawn, by a hair's allowance.
-            let corners: Vec<[f64; 2]> = (0..6).map(|k| { let a = (60.0 * f64::from(k) - 120.0f64).to_radians(); [60.0 + 60.0 * a.cos(), 60.0 + 60.0 * a.sin()] }).collect();
+            let corners: Vec<[f64; 2]> = (0..6).map(|k| { let a = (60.0 * f64::from(k) - 120.0f64).to_radians(); [60.0 + 60.0 * a.cos(), 30.0 * 3f64.sqrt() + 60.0 * a.sin()] }).collect();
             (0..6).all(|i| { let (a, b) = (corners[i], corners[(i + 1) % 6]); (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= -1e-9 })
         };
         assert!(floor.outline.iter().all(|p| inside_the_floor(*p)), "the floor's notches go inward");
@@ -3475,7 +3580,7 @@ mod tests {
         for sides in 3..=12u32 {
             for thickness in [1.5, 3.0, 6.0] {
                 let radius = 80.0;
-                let h = crate::sample::polygon_box(sides, radius, 60.0, thickness, 0.0, 0.0).unwrap();
+                let h = crate::sample::polygon_box(sides, PolygonSize::Radius(radius), 60.0, thickness, 0.0, 0.0).unwrap();
                 let scene = h.snapshot().scene;
                 let what = format!("{sides} sides in {thickness} mm");
                 assert_eq!(scene.joints.len(), 2 * sides as usize, "{what}");
@@ -3503,7 +3608,7 @@ mod tests {
 
     #[test]
     fn walls_on_a_floor_of_any_outline_follow_it_and_keep_the_box_height() {
-        let mut h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let mut h = crate::sample::polygon_box(6, PolygonSize::Radius(60.0), 50.0, 3.0, 0.0, 0.0).unwrap();
         let floor = h.document().panels[0].id;
         let before = named(&h, "Wall 3");
         // The floor leads: moved, it carries its walls.
@@ -3534,7 +3639,7 @@ mod tests {
 
     #[test]
     fn a_wall_on_a_floor_that_is_not_a_rectangle_can_only_change_height() {
-        let mut h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let mut h = crate::sample::polygon_box(6, PolygonSize::Radius(60.0), 50.0, 3.0, 0.0, 0.0).unwrap();
         let wall = named(&h, "Wall 2");
         let saved = h.document().clone();
         // Pulled sideways, or by an end or its foot, it is refused and says why.
@@ -3557,7 +3662,7 @@ mod tests {
 
     #[test]
     fn a_divider_is_refused_against_a_turned_wall_and_stands_between_squared_up_ones() {
-        let mut h = crate::sample::polygon_box(6, 60.0, 50.0, 3.0, 0.0, 0.0).unwrap();
+        let mut h = crate::sample::polygon_box(6, PolygonSize::Radius(60.0), 50.0, 3.0, 0.0, 0.0).unwrap();
         // Wall 1 runs along the front edge and wall 4 along the back: both squared up. Wall 2 is turned.
         let (front, turned) = (named(&h, "Wall 1"), named(&h, "Wall 2"));
         assert_eq!(h.add_divider(turned.id, [100.0, 20.0, 25.0]).unwrap_err().to_string(), "Wall 2 is turned to the others, and a divider can only stand against a wall that is squared up");
@@ -3642,5 +3747,120 @@ mod tests {
         // Undo takes the walls and their hold on the floor away together.
         h.undo();
         assert_eq!((h.document().panels.len(), h.document().attachments.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_polygon_box_is_drawn_resized_and_moved_by_its_floor_as_one_undo_step() {
+        let mut h = new_design();
+        let ids = h.add_polygon_box([100.0, 80.0], 6, PolygonSize::SideLength(60.0), 20.0).unwrap();
+        assert_eq!(ids.len(), 7);
+        // Dragged larger and taller while it is being drawn: all one undo step.
+        for (side, height) in [(70.0, 30.0), (80.0, 45.0), (90.0, 50.0)] {
+            h.set_polygon_box(ids[0], None, Some(PolygonSize::SideLength(side)), Some(height), true).unwrap();
+        }
+        h.end_stroke();
+        let floor = named(&h, "Floor");
+        let polygon = floor.polygon.unwrap();
+        assert_eq!(polygon.sides, 6);
+        assert!((polygon.side_length - 90.0).abs() < 1e-9 && (polygon.box_width - 180.0).abs() < 1e-9 && (polygon.box_length - 90.0 * 3f64.sqrt()).abs() < 1e-9);
+        assert!((polygon.center[0] - 100.0).abs() < 1e-9 && (polygon.center[1] - 80.0).abs() < 1e-9);
+        // The walls followed: each is the new edge less its two corners, and reaches the box height.
+        let scene = h.snapshot().scene;
+        for wall in &scene.panels[1..] {
+            assert!((wall.size[0] - (90.0 - 2.0 * 3.0 * 30f64.to_radians().tan())).abs() < 1e-9 && wall.size[1] == 47.0, "{} {:?}", wall.name, wall.size);
+        }
+        assert_eq!(scene.joints.len(), 12);
+        assert!(scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.problem.is_none()));
+        // Each edge of the floor kept its id through every resize, so each wall is still on its own edge.
+        let edges: Vec<EntityId> = floor.edges.iter().map(|e| e.id).collect();
+        assert_eq!(scene.panels[1..].iter().map(|w| w.stands_on.unwrap().edge).collect::<Vec<_>>(), edges);
+        h.undo();
+        assert!(h.document().panels.is_empty());
+        h.redo();
+        assert_eq!(h.document().panels.len(), 7);
+
+        // Afterwards, typing its width resizes it about its centre, and its box length gives the same answer back.
+        h.set_polygon_box(ids[0], None, Some(PolygonSize::BoxWidth(120.0)), None, false).unwrap();
+        let polygon = named(&h, "Floor").polygon.unwrap();
+        assert!((polygon.side_length - 60.0).abs() < 1e-9 && (polygon.center[0] - 100.0).abs() < 1e-9);
+        h.set_polygon_box(ids[0], None, Some(PolygonSize::BoxLength(polygon.box_length)), None, false).unwrap();
+        assert!((named(&h, "Floor").polygon.unwrap().side_length - 60.0).abs() < 1e-9);
+        assert_eq!(named(&h, "Wall 1").size[1], 47.0, "its height was left alone");
+        // A box height alone changes only the walls.
+        h.set_polygon_box(ids[0], None, None, Some(30.0), false).unwrap();
+        assert!(h.snapshot().scene.panels[1..].iter().all(|w| w.size[1] == 27.0));
+        // Moving the floor, or giving the box a new centre, carries everything.
+        h.set_polygon_box(ids[0], Some([0.0, 0.0]), None, None, false).unwrap();
+        let polygon = named(&h, "Floor").polygon.unwrap();
+        assert!(polygon.center[0].abs() < 1e-9 && polygon.center[1].abs() < 1e-9);
+        h.move_panel(ids[0], [15.0, 5.0, 0.0], false).unwrap();
+        let polygon = named(&h, "Floor").polygon.unwrap();
+        assert!((polygon.center[0] - 15.0).abs() < 1e-9 && (polygon.center[1] - 5.0).abs() < 1e-9 && (polygon.side_length - 60.0).abs() < 1e-9);
+        h.set_polygon_box(ids[0], None, Some(PolygonSize::SideLength(75.0)), None, false).unwrap();
+        let polygon = named(&h, "Floor").polygon.unwrap();
+        assert!((polygon.center[0] - 15.0).abs() < 1e-9 && (polygon.side_length - 75.0).abs() < 1e-9, "resized where it was moved to");
+        assert!(h.snapshot().scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger));
+    }
+
+    #[test]
+    fn a_polygon_box_is_refused_where_it_cannot_be_made_and_nothing_is_left_behind() {
+        let mut h = new_design();
+        let refused = |h: &mut History, sides: u32, size: PolygonSize, height: f64| h.add_polygon_box([0.0, 0.0], sides, size, height).unwrap_err().to_string();
+        assert_eq!(refused(&mut h, 2, PolygonSize::SideLength(60.0), 40.0), "A polygon box has from 3 to 12 sides");
+        assert_eq!(refused(&mut h, 13, PolygonSize::SideLength(60.0), 40.0), "A polygon box has from 3 to 12 sides");
+        assert_eq!(refused(&mut h, 6, PolygonSize::SideLength(-5.0), 40.0), "A polygon box's size must be greater than zero");
+        assert_eq!(refused(&mut h, 6, PolygonSize::SideLength(60.0), 3.0), "Box height must be more than the material thickness");
+        // Sides shorter than the corners the walls share leave no wall at all.
+        assert_eq!(refused(&mut h, 6, PolygonSize::SideLength(3.0), 40.0), "The floor would be too small for its walls");
+        assert!(h.document().panels.is_empty() && h.document().sketches.is_empty() && h.document().attachments.is_empty());
+        // The same refusals when resizing, and the box stays as it was.
+        let ids = h.add_polygon_box([0.0, 0.0], 5, PolygonSize::BoxWidth(100.0), 40.0).unwrap();
+        h.end_stroke();
+        let saved = h.document().clone();
+        assert_eq!(h.set_polygon_box(ids[0], None, Some(PolygonSize::SideLength(2.0)), None, false).unwrap_err().to_string(), "The floor would be too small for its walls");
+        assert_eq!(h.set_polygon_box(ids[0], None, None, Some(1.0), false).unwrap_err().to_string(), "Box height must be more than the material thickness");
+        assert_eq!(h.set_polygon_box(ids[1], None, Some(PolygonSize::SideLength(50.0)), None, false).unwrap_err().to_string(), "That floor is not a polygon with equal sides and one side along the front, so it cannot be resized this way");
+        assert_eq!(h.document(), &saved);
+        // A five-sided box 100 mm wide: a second one is named apart from the first.
+        let more = h.add_polygon_box([300.0, 0.0], 3, PolygonSize::SideLength(90.0), 40.0).unwrap();
+        h.end_stroke();
+        let names: Vec<String> = more.iter().map(|&id| h.document().panel(id).unwrap().name.clone()).collect();
+        assert_eq!(names, ["Floor 2", "Wall 6", "Wall 7", "Wall 8"]);
+    }
+
+    #[test]
+    fn a_four_sided_polygon_box_is_an_ordinary_box() {
+        let mut h = new_design();
+        let ids = h.add_polygon_box([50.0, 50.0], 4, PolygonSize::SideLength(100.0), 40.0).unwrap();
+        h.end_stroke();
+        let scene = h.snapshot().scene;
+        // Its floor is a rectangle, so its walls keep the rectangle's rule: two run the full width and two fit between.
+        assert!(scene.panels[0].rectangular && scene.panels[0].polygon.is_some_and(|p| p.sides == 4));
+        let mut lengths: Vec<f64> = scene.panels[1..].iter().map(|w| w.size[0]).collect();
+        lengths.sort_by(f64::total_cmp);
+        assert_eq!(lengths, [94.0, 94.0, 100.0, 100.0]);
+        assert_eq!(scene.joints.len(), 8);
+        assert!(scene.joints.iter().all(|j| j.kind == crate::joints::Made::Finger && j.angle == 90.0));
+        // And it can be pulled like one: moving a wall outward moves the floor's edge.
+        h.move_panel(ids[1], [0.0, -20.0, 0.0], false).unwrap();
+        assert_eq!(named(&h, "Floor").size, [100.0, 120.0]);
+        assert!(named(&h, "Floor").polygon.is_none(), "no longer square");
+    }
+
+    #[test]
+    fn a_polygon_box_can_be_asked_for_as_a_request() {
+        let mut h = new_design();
+        let s = h.request(serde_json::from_str(r#"{"command":"add_polygon_box","args":{"center":[0,0],"sides":8,"size":{"box_width":150},"height":60}}"#).unwrap()).unwrap();
+        assert_eq!(s.scene.panels.len(), 9);
+        let floor = s.scene.panels[0].id.0;
+        let polygon = s.scene.panels[0].polygon.unwrap();
+        assert!((polygon.box_width - 150.0).abs() < 1e-9 && (polygon.box_length - 150.0).abs() < 1e-9 && polygon.sides == 8);
+        let set = format!(r#"{{"command":"set_polygon_box","args":{{"floor":{floor},"size":{{"side_length":40}},"height":35,"in_drag":true}}}}"#);
+        let s = h.request(serde_json::from_str(&set).unwrap()).unwrap();
+        assert!((s.scene.panels[0].polygon.unwrap().side_length - 40.0).abs() < 1e-9);
+        assert_eq!(s.scene.panels[1].size[1], 32.0);
+        // Only what is given changes.
+        let s = h.request(serde_json::from_str(&format!(r#"{{"command":"set_polygon_box","args":{{"floor":{floor},"height":50}}}}"#)).unwrap()).unwrap();
+        assert!((s.scene.panels[0].polygon.unwrap().side_length - 40.0).abs() < 1e-9 && s.scene.panels[1].size[1] == 47.0);
     }
 }
