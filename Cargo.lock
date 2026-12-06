@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "boxcad"
-version = "0.1.0-beta.1"
+version = "0.2.0-beta.1"
 dependencies = [
  "boxcad-core",
  "serde",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "boxcad-cli"
-version = "0.1.0-beta.1"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "boxcad-core",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "boxcad-core"
-version = "0.1.0-beta.1"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "cavalier_contours",
